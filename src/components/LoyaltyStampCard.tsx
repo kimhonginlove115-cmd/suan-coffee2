@@ -78,7 +78,7 @@ const TEMPLATE_TAILWIND: Record<
   merry_christmas: {
     outerFrame: 'border-2 border-[#B9131C]/80 bg-[#FCF4E6]',
     cardBg: 'bg-[#FCF4E6] text-[#241917]',
-    panelSurface: 'bg-[#FCF4E6]/92 backdrop-blur-xs border border-[#B9131C]/25 shadow-sm',
+    panelSurface: 'bg-[#FCF4E6]/97 backdrop-blur-sm border border-[#B9131C]/25 shadow-sm',
     innerFrame: 'border-[#B9131C]/20',
     brandText: 'text-[#241917]',
     mutedText: 'text-[#6E4F44]',
@@ -94,7 +94,7 @@ const TEMPLATE_TAILWIND: Record<
   winter_snowmen: {
     outerFrame: 'border-2 border-[#E7B94B]/75 bg-[#162916]',
     cardBg: 'bg-[#162916] text-white',
-    panelSurface: 'bg-[#162916]/90 backdrop-blur-xs border border-[#E7B94B]/40 shadow-sm',
+    panelSurface: 'bg-[#162916]/95 backdrop-blur-sm border border-[#E7B94B]/40 shadow-sm',
     innerFrame: 'border-[#E7B94B]/25',
     brandText: 'text-white',
     mutedText: 'text-[#DCEAD9]',
@@ -110,7 +110,7 @@ const TEMPLATE_TAILWIND: Record<
   capybara_thankyou: {
     outerFrame: 'border-2 border-[#6E4735]/75 bg-[#FAF8F6]',
     cardBg: 'bg-[#FAF8F6] text-[#3E261B]',
-    panelSurface: 'bg-[#FAF8F6]/92 backdrop-blur-xs border border-[#6E4735]/25 shadow-sm',
+    panelSurface: 'bg-[#FAF8F6]/97 backdrop-blur-sm border border-[#6E4735]/25 shadow-sm',
     innerFrame: 'border-[#6E4735]/20',
     brandText: 'text-[#3E261B]',
     mutedText: 'text-[#735648]',
@@ -126,7 +126,7 @@ const TEMPLATE_TAILWIND: Record<
   bunny_floral: {
     outerFrame: 'border-2 border-[#F4A98E]/85 bg-white',
     cardBg: 'bg-white text-[#262322]',
-    panelSurface: 'bg-white/92 backdrop-blur-xs border border-[#F4A98E]/45 shadow-sm',
+    panelSurface: 'bg-white/97 backdrop-blur-sm border border-[#F4A98E]/45 shadow-sm',
     innerFrame: 'border-[#F4A98E]/25',
     brandText: 'text-[#262322]',
     mutedText: 'text-[#6E5D57]',
@@ -142,7 +142,7 @@ const TEMPLATE_TAILWIND: Record<
   cookie_bunny: {
     outerFrame: 'border-2 border-[#7D5645]/75 bg-[#ECD7C1]',
     cardBg: 'bg-[#ECD7C1] text-[#3D261C]',
-    panelSurface: 'bg-[#F4E6D7]/92 backdrop-blur-xs border border-[#7D5645]/30 shadow-sm',
+    panelSurface: 'bg-[#F4E6D7]/97 backdrop-blur-sm border border-[#7D5645]/30 shadow-sm',
     innerFrame: 'border-[#7D5645]/22',
     brandText: 'text-[#3D261C]',
     mutedText: 'text-[#6E4F41]',
@@ -319,9 +319,9 @@ export async function downloadLoyaltyStampCardPng({
     );
     const isIll = theme.kind === 'illustrated' && Boolean(theme.imageUrl);
     const W = 1080;
-    const CARD_H = 620;
-    const STRIP_H = 148;
-    const H = CARD_H + STRIP_H; // Horizontal card + clean QR verification strip below
+    const CARD_H = 560;
+    const STRIP_H = 144;
+    const H = CARD_H + STRIP_H; // Sleek horizontal card + clean QR verification strip below
     const canvas = document.createElement('canvas');
     canvas.width = W;
     canvas.height = H;
@@ -342,7 +342,7 @@ export async function downloadLoyaltyStampCardPng({
     drawRoundedRectPath(ctx, 0, 0, W, H, 32);
     ctx.clip();
 
-    // Card Background (Top 620px landscape artwork/cardstock)
+    // Card Background (Top 560px landscape artwork/cardstock)
     ctx.fillStyle = theme.bodyBg;
     ctx.fillRect(0, 0, W, CARD_H);
 
@@ -369,29 +369,32 @@ export async function downloadLoyaltyStampCardPng({
       ctx.stroke();
     }
 
-    // Panel geometry positioned to showcase characters cleanly
+    // Compact panel geometry hugging stamps cleanly without stretching
+    const illPanelH = 368;
+    const illPanelW = 556;
+    const illCenterW = 590;
     const panel =
       !isIll
-        ? { x: 46, y: 38, w: W - 92, h: CARD_H - 76 }
+        ? { x: 46, y: 34, w: W - 92, h: CARD_H - 68 }
         : theme.panelAlign === 'left'
-          ? { x: 26, y: 26, w: 590, h: CARD_H - 52 }
+          ? { x: 28, y: Math.round((CARD_H - illPanelH) / 2), w: illPanelW, h: illPanelH }
           : theme.panelAlign === 'center'
-            ? { x: 225, y: 162, w: 630, h: CARD_H - 188 }
-            : { x: W - 616, y: 26, w: 590, h: CARD_H - 52 };
+            ? { x: Math.round((W - illCenterW) / 2), y: CARD_H - illPanelH - 22, w: illCenterW, h: illPanelH }
+            : { x: W - illPanelW - 28, y: Math.round((CARD_H - illPanelH) / 2), w: illPanelW, h: illPanelH };
 
     if (isIll) {
       drawRoundedRectPath(ctx, panel.x, panel.y, panel.w, panel.h, 24);
       ctx.fillStyle = theme.isDarkSurface
-        ? 'rgba(22, 41, 22, 0.90)'
-        : `${theme.bodyBg}EB`;
+        ? 'rgba(22, 41, 22, 0.95)'
+        : `${theme.bodyBg}F7`;
       ctx.fill();
       ctx.strokeStyle = theme.trayBorder;
       ctx.lineWidth = 2;
       ctx.stroke();
     }
 
-    const padX = isIll ? 28 : 12;
-    const padY = isIll ? 26 : 10;
+    const padX = isIll ? 26 : 12;
+    const padY = isIll ? 22 : 10;
     const innerX = panel.x + padX;
     const innerW = panel.w - padX * 2;
     const topY = panel.y + padY;
@@ -401,7 +404,7 @@ export async function downloadLoyaltyStampCardPng({
     const logoImg =
       (await loadImageSafe(logoUrl)) || (await loadImageSafe(CAFE_ASSETS.logoEmblem));
 
-    const logoSize = isIll ? 48 : 58;
+    const logoSize = isIll ? 44 : 54;
     ctx.save();
     drawRoundedRectPath(ctx, innerX, topY, logoSize, logoSize, 12);
     ctx.clip();
@@ -418,23 +421,23 @@ export async function downloadLoyaltyStampCardPng({
     ctx.stroke();
 
     ctx.fillStyle = theme.textPrimary;
-    ctx.font = `700 ${isIll ? 22 : 27}px "Plus Jakarta Sans", "Kantumruy Pro", sans-serif`;
-    ctx.fillText(brand, innerX + logoSize + 14, topY + (isIll ? 21 : 25));
+    ctx.font = `700 ${isIll ? 20 : 26}px "Plus Jakarta Sans", "Kantumruy Pro", sans-serif`;
+    ctx.fillText(brand, innerX + logoSize + 12, topY + (isIll ? 19 : 24));
 
     const memberLine = `${member.name || (isEn ? 'Member' : 'សមាជិក')} · #${String(member.id)}`;
     ctx.fillStyle = theme.textMuted;
-    ctx.font = `600 ${isIll ? 15 : 17}px "Kantumruy Pro", "Plus Jakarta Sans", sans-serif`;
-    ctx.fillText(memberLine, innerX + logoSize + 14, topY + (isIll ? 44 : 52));
+    ctx.font = `600 ${isIll ? 14 : 16}px "Kantumruy Pro", "Plus Jakarta Sans", sans-serif`;
+    ctx.fillText(memberLine, innerX + logoSize + 12, topY + (isIll ? 40 : 48));
 
     ctx.textAlign = 'right';
     ctx.fillStyle = theme.textPrimary;
-    ctx.font = `700 ${isIll ? 30 : 38}px "JetBrains Mono", monospace`;
-    ctx.fillText(`${pts}/${reqPts}`, innerX + innerW, topY + (isIll ? 34 : 40));
+    ctx.font = `700 ${isIll ? 28 : 36}px "JetBrains Mono", monospace`;
+    ctx.fillText(`${pts}/${reqPts}`, innerX + innerW, topY + (isIll ? 32 : 38));
     ctx.textAlign = 'left';
 
     // Stamp Matrix Tray
-    const gridBoxY = topY + logoSize + (isIll ? 20 : 28);
-    const bottomFooterH = 54;
+    const gridBoxY = topY + logoSize + (isIll ? 14 : 22);
+    const bottomFooterH = isIll ? 46 : 52;
     const gridBoxH = panel.y + panel.h - padY - bottomFooterH - gridBoxY;
     drawRoundedRectPath(ctx, innerX, gridBoxY, innerW, gridBoxH, 18);
     ctx.fillStyle = theme.trayBg;
@@ -450,7 +453,7 @@ export async function downloadLoyaltyStampCardPng({
     const rows = Math.ceil(visualSlots / cols);
     const cellW = (innerW - 24) / cols;
     const cellH = (gridBoxH - 20) / rows;
-    const radius = Math.min(isIll ? 30 : 40, Math.min(cellW, cellH) * 0.39);
+    const radius = Math.min(isIll ? 28 : 38, Math.min(cellW, cellH) * 0.36);
 
     for (let i = 0; i < visualSlots; i++) {
       const col = i % cols;
@@ -459,13 +462,32 @@ export async function downloadLoyaltyStampCardPng({
       const cy = gridBoxY + 10 + cellH * row + cellH / 2;
       const isStamped = i < filledOnCard;
       const isRewardSlot = i === visualSlots - 1;
+      const slotNum = String(i + 1).padStart(2, '0');
 
       ctx.beginPath();
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);
       if (isStamped) {
         ctx.fillStyle = isRewardSlot ? theme.rewardBg : theme.accentBg;
         ctx.fill();
-        drawVectorCheck(ctx, cx, cy, radius * 0.66, isRewardSlot ? theme.rewardText : theme.accentText);
+
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = isRewardSlot ? theme.rewardText : theme.accentText;
+        ctx.font = `700 ${isIll ? 16 : 20}px "JetBrains Mono", monospace`;
+        ctx.fillText(slotNum, cx, cy + 1);
+
+        // Mini corner verified check badge so both number & stamped status are visible
+        const bx = cx + radius * 0.68;
+        const by = cy - radius * 0.68;
+        const br = isIll ? 9 : 11;
+        ctx.beginPath();
+        ctx.arc(bx, by, br, 0, Math.PI * 2);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fill();
+        ctx.strokeStyle = isRewardSlot ? theme.rewardBg : theme.accentBg;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        drawVectorCheck(ctx, bx, by, br * 0.95, isRewardSlot ? theme.rewardBg : theme.accentBg);
       } else {
         ctx.fillStyle = theme.openSlotBg;
         ctx.fill();
@@ -476,17 +498,15 @@ export async function downloadLoyaltyStampCardPng({
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = isRewardSlot ? theme.rewardBg : theme.openSlotText;
-        ctx.font = isRewardSlot
-          ? `700 ${isIll ? 12 : 14}px "Plus Jakarta Sans", sans-serif`
-          : `700 ${isIll ? 15 : 18}px "JetBrains Mono", monospace`;
-        ctx.fillText(isRewardSlot ? 'FREE' : String(i + 1).padStart(2, '0'), cx, cy + 1);
+        ctx.font = `700 ${isIll ? 15 : 19}px "JetBrains Mono", monospace`;
+        ctx.fillText(slotNum, cx, cy + 1);
       }
     }
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
 
     // Compact Progress Footer
-    const barY = gridBoxY + gridBoxH + 18;
+    const barY = gridBoxY + gridBoxH + 14;
     const barH = 8;
     const pct = readyCards > 0 ? 1 : Math.min(1, (pts % reqPts) / reqPts);
 
@@ -817,18 +837,18 @@ export const LoyaltyStampCard: React.FC<LoyaltyStampCardProps> = ({
 
   const panelPosClass =
     !isIllustrated
-      ? 'relative z-10 h-full p-3.5 sm:p-6 flex flex-col justify-between gap-2 sm:gap-3'
+      ? 'relative z-10 h-full p-3.5 sm:p-5 flex flex-col justify-between gap-2 sm:gap-2.5'
       : theme.panelAlign === 'left'
-        ? 'absolute z-10 top-2 bottom-2 left-2 sm:top-3.5 sm:bottom-3.5 sm:left-3.5 w-[61%] sm:w-[56%] rounded-xl sm:rounded-2xl p-2 sm:p-3.5 flex flex-col justify-between gap-1.5'
+        ? 'absolute z-10 top-1/2 -translate-y-1/2 left-2.5 sm:left-4 w-[58%] sm:w-[52%] rounded-xl sm:rounded-2xl p-2 sm:p-3 flex flex-col gap-1.5 sm:gap-2'
         : theme.panelAlign === 'center'
-          ? 'absolute z-10 top-[23%] bottom-2 sm:top-[27%] sm:bottom-3.5 left-1/2 -translate-x-1/2 w-[68%] sm:w-[56%] rounded-xl sm:rounded-2xl p-2 sm:p-3.5 flex flex-col justify-between gap-1.5'
-          : 'absolute z-10 top-2 bottom-2 right-2 sm:top-3.5 sm:bottom-3.5 sm:right-3.5 w-[61%] sm:w-[56%] rounded-xl sm:rounded-2xl p-2 sm:p-3.5 flex flex-col justify-between gap-1.5';
+          ? 'absolute z-10 bottom-2.5 sm:bottom-3.5 left-1/2 -translate-x-1/2 w-[66%] sm:w-[54%] rounded-xl sm:rounded-2xl p-2 sm:p-3 flex flex-col gap-1.5 sm:gap-2'
+          : 'absolute z-10 top-1/2 -translate-y-1/2 right-2.5 sm:right-4 w-[58%] sm:w-[52%] rounded-xl sm:rounded-2xl p-2 sm:p-3 flex flex-col gap-1.5 sm:gap-2';
 
   return (
     <div className="space-y-3">
-      {/* Sleek Horizontal Membership Card — Optimized for both Phone and PC */}
+      {/* Sleek Horizontal Membership Card — Compact proportion for both Phone and PC */}
       <div
-        className={`relative w-full aspect-[14/10] sm:aspect-[16/10] overflow-hidden rounded-2xl sm:rounded-[22px] shadow-[0_18px_40px_-14px_rgba(20,25,22,0.28)] ring-1 ring-inset ${
+        className={`relative w-full aspect-[16/10] sm:aspect-[16/9] overflow-hidden rounded-2xl sm:rounded-[22px] shadow-[0_18px_40px_-14px_rgba(20,25,22,0.28)] ring-1 ring-inset ${
           theme.isDarkSurface ? 'ring-white/15' : 'ring-black/5'
         } ${cls.outerFrame} ${cls.cardBg}`}
       >
@@ -863,20 +883,20 @@ export const LoyaltyStampCard: React.FC<LoyaltyStampCardProps> = ({
         <div
           className={`${panelPosClass} ${
             isIllustrated
-              ? `${cls.panelSurface} backdrop-blur-md shadow-[0_8px_24px_-6px_rgba(0,0,0,0.22)]`
+              ? `${cls.panelSurface} shadow-[0_8px_24px_-6px_rgba(0,0,0,0.22)]`
               : ''
           }`}
         >
           {/* Top Compact Header: Logo + Shop + Member Name | Cup Counter */}
           <div className="flex items-center justify-between gap-2 min-w-0">
-            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <img
                 src={resolvedLogo}
                 alt={brand}
                 referrerPolicy="no-referrer"
                 onError={(e) => handleImgFallback(e, CAFE_ASSETS.logoEmblem)}
                 className={`${
-                  isIllustrated ? 'w-6 h-6 sm:w-8 sm:h-8' : 'w-9 h-9 sm:w-11 sm:h-11'
+                  isIllustrated ? 'w-6 h-6 sm:w-8 sm:h-8' : 'w-8 h-8 sm:w-10 sm:h-10'
                 } rounded-lg object-cover border border-black/15 shrink-0 bg-white shadow-xs`}
               />
               <div className="min-w-0">
@@ -904,7 +924,7 @@ export const LoyaltyStampCard: React.FC<LoyaltyStampCardProps> = ({
 
             <span
               className={`font-mono-num font-extrabold tabular-nums shrink-0 leading-none ${
-                isIllustrated ? 'text-xs sm:text-lg' : 'text-lg sm:text-2xl'
+                isIllustrated ? 'text-xs sm:text-base' : 'text-lg sm:text-2xl'
               } ${cls.scoreText}`}
             >
               {pts}
@@ -914,38 +934,47 @@ export const LoyaltyStampCard: React.FC<LoyaltyStampCardProps> = ({
             </span>
           </div>
 
-          {/* Clean Circular Cup Stamp Grid */}
-          <div className={`rounded-xl sm:rounded-2xl ${isIllustrated ? 'p-1.5 sm:p-2.5' : 'p-2.5 sm:p-3.5'} ${cls.trayBox}`}>
-            <div className={`grid ${gridColsClass} ${isIllustrated ? 'gap-1 sm:gap-2' : 'gap-2 sm:gap-3'} place-items-center`}>
+          {/* Clean Circular Cup Stamp Grid — Crisp 01..10 numbers on every slot */}
+          <div className={`rounded-xl sm:rounded-2xl ${isIllustrated ? 'p-1.5 sm:p-2' : 'p-2 sm:p-3'} ${cls.trayBox}`}>
+            <div className={`grid ${gridColsClass} ${isIllustrated ? 'gap-1 sm:gap-1.5' : 'gap-2 sm:gap-2.5'} place-items-center`}>
               {Array.from({ length: slotCount }, (_, idx) => {
                 const isStamped = idx < filledSlots;
                 const isRewardSlot = idx === slotCount - 1;
+                const slotLabel = String(idx + 1).padStart(2, '0');
                 return (
                   <div
                     key={`cup-slot-${idx}`}
-                    className={`${
+                    title={isRewardSlot ? (isEn ? 'Free Drink Slot' : 'កែវប្តូរហ្វ្រី') : `#${slotLabel}`}
+                    className={`relative ${
                       isIllustrated
                         ? 'w-6 h-6 sm:w-8 sm:h-8'
-                        : 'w-8 h-8 sm:w-11 sm:h-11'
+                        : 'w-8 h-8 sm:w-10 sm:h-10'
                     } rounded-full border flex items-center justify-center transition-transform ${
                       isStamped
                         ? isRewardSlot
-                          ? 'bg-[#B9131C] text-white border-[#8E0E15] shadow-xs scale-105'
+                          ? 'bg-[#B9131C] text-white border-[#8E0E15] shadow-xs'
                           : cls.stampedCircle
                         : isRewardSlot
                           ? cls.rewardCircleOpen
                           : cls.openCircle
                     }`}
                   >
-                    {isStamped ? (
-                      <Check className={`${isIllustrated ? 'w-3 h-3 sm:w-4 sm:h-4' : 'w-4 h-4 sm:w-5 sm:h-5'} stroke-[2.5]`} />
-                    ) : isRewardSlot ? (
-                      <span className={`${isIllustrated ? 'text-[7px] sm:text-[9px]' : 'text-[9px] sm:text-[11px]'} font-extrabold tracking-tight`}>
-                        {isEn ? 'FREE' : 'ហ្វ្រី'}
-                      </span>
-                    ) : (
-                      <span className={`font-mono-num ${isIllustrated ? 'text-[9px] sm:text-[11px]' : 'text-[10px] sm:text-xs'} font-bold tabular-nums`}>
-                        {String(idx + 1).padStart(2, '0')}
+                    <span
+                      className={`font-mono-num ${
+                        isIllustrated ? 'text-[9px] sm:text-[11px]' : 'text-[10px] sm:text-xs'
+                      } font-extrabold tabular-nums leading-none`}
+                    >
+                      {slotLabel}
+                    </span>
+                    {isStamped && (
+                      <span
+                        className={`absolute -top-0.5 -right-0.5 ${
+                          isIllustrated ? 'w-3 h-3 sm:w-3.5 sm:h-3.5' : 'w-3.5 h-3.5 sm:w-4 sm:h-4'
+                        } rounded-full bg-white ${
+                          isRewardSlot ? 'text-[#B9131C] border-[#B9131C]' : 'text-[#0D4A3E] border-[#0D4A3E]'
+                        } border flex items-center justify-center shadow-xs`}
+                      >
+                        <Check className="w-2 h-2 sm:w-2.5 sm:h-2.5 stroke-[3.2]" />
                       </span>
                     )}
                   </div>
@@ -955,8 +984,8 @@ export const LoyaltyStampCard: React.FC<LoyaltyStampCardProps> = ({
           </div>
 
           {/* Slim Progress Footer */}
-          <div className="space-y-1 sm:space-y-1.5">
-            <div className={`h-1.5 sm:h-2 w-full rounded-full overflow-hidden ${cls.progressTrack}`}>
+          <div className="space-y-1">
+            <div className={`h-1.5 w-full rounded-full overflow-hidden ${cls.progressTrack}`}>
               <div
                 className={`h-full rounded-full transition-all duration-300 ${cls.progressFill}`}
                 style={{ width: `${pct}%` }}

@@ -52,7 +52,7 @@ export const MemberCardModal: React.FC<MemberCardModalProps> = ({
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: 24, opacity: 0 }}
             transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className="bg-[#F8F8F6] w-full max-w-lg md:max-w-2xl rounded-t-3xl sm:rounded-3xl p-4 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] overflow-y-auto shadow-2xl max-h-[92dvh] space-y-5"
+            className="bg-[#F8F8F6] w-full max-w-lg md:max-w-2xl rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] overflow-y-auto shadow-2xl max-h-[92dvh] space-y-3.5"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
