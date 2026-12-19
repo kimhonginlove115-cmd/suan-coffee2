@@ -502,6 +502,26 @@ async function loadDb(env: Env): Promise<PersistedDatabase> {
 }
 
 async function saveDb(env: Env, db: PersistedDatabase): Promise<void> {
+  if (env.CAFE_KV && Array.isArray(db.orders) && db.orders.length > 0) {
+    // Automatically offload base64 bank slip images to per-order KV keys so DB_KV_KEY stays tiny & fast
+    let offloaded = false;
+    const slimOrders = await Promise.all(
+      db.orders.map(async (o) => {
+        const slip = o && typeof o.paymentSlipImg === 'string' ? o.paymentSlipImg : '';
+        if (slip.startsWith('data:image/') && o.id) {
+          offloaded = true;
+          await kvPut(env, `slip:${String(o.id)}`, slip);
+          const rest = { ...o };
+          delete rest.paymentSlipImg;
+          return { ...rest, hasPaymentSlip: true };
+        }
+        return o;
+      })
+    );
+    const payloadDb = offloaded ? { ...db, orders: slimOrders } : db;
+    await kvPut(env, DB_KV_KEY, JSON.stringify(payloadDb));
+    return;
+  }
   await kvPut(env, DB_KV_KEY, JSON.stringify(db));
 }
 
@@ -2791,7 +2811,10 @@ async function handleSingleTelegramUpdate(
         authSess.approvedByTelegram = false;
         authSess.error =
           'ការចូលគណនីត្រូវបានបដិសេធដោយម្ចាស់ Telegram ផ្ទាល់! សូមកុំចែករំលែកតំណភ្ជាប់ឬ QR Code ទៅអ្នកដទៃ។';
-        await kvPut(env, `tg:${targetId}`, JSON.stringify(authSess), 600);
+        await Promise.all([
+          kvPut(env, `tg_res:${targetId}`, JSON.stringify(authSess), 600),
+          kvPut(env, `tg:${targetId}`, JSON.stringify(authSess), 600),
+        ]);
         if (targetId === activeNonce) sessionRef = authSess;
         const tasks: Array<Promise<unknown>> = [
           answerTelegramCallback(botToken, cb.id, '🛡️ បានបដិសេធការចូលដោយសុវត្ថិភាព!'),
@@ -2812,7 +2835,10 @@ async function handleSingleTelegramUpdate(
       } else {
         authSess.approvedByTelegram = true;
         authSess.error = undefined;
-        await kvPut(env, `tg:${targetId}`, JSON.stringify(authSess), 600);
+        await Promise.all([
+          kvPut(env, `tg_res:${targetId}`, JSON.stringify(authSess), 600),
+          kvPut(env, `tg:${targetId}`, JSON.stringify(authSess), 600),
+        ]);
         if (targetId === activeNonce) sessionRef = authSess;
         const approveTasks: Array<Promise<unknown>> = [
           answerTelegramCallback(botToken, cb.id, '✅ អនុញ្ញាតការចូលគណនីជោគជ័យ!'),
@@ -3110,8 +3136,11 @@ async function handleSingleTelegramUpdate(
         if (sentPrompt.messageId) targetSess.promptMessageId = sentPrompt.messageId;
       }
 
-      await kvPut(env, `tg:${matchedNonce}`, JSON.stringify(targetSess), 600);
-      await kvPut(env, `tg_user_active:${from.id}`, matchedNonce, 600);
+      await Promise.all([
+        kvPut(env, `tg_start:${matchedNonce}`, JSON.stringify(targetSess), 600),
+        kvPut(env, `tg:${matchedNonce}`, JSON.stringify(targetSess), 600),
+        kvPut(env, `tg_user_active:${from.id}`, matchedNonce, 600),
+      ]);
       if (matchedNonce === activeNonce) sessionRef = targetSess;
     } else {
       const upsertRes = upsertMember(db, {
@@ -3170,7 +3199,10 @@ async function handleSingleTelegramUpdate(
               firstName: fullFirstName,
             };
           }
-          await kvPut(env, `tg:${activeUserNonce}`, JSON.stringify(cand), 600);
+          await Promise.all([
+            kvPut(env, `tg_res:${activeUserNonce}`, JSON.stringify(cand), 600),
+            kvPut(env, `tg:${activeUserNonce}`, JSON.stringify(cand), 600),
+          ]);
           if (activeUserNonce === activeNonce) sessionRef = cand;
         }
       }
@@ -3297,11 +3329,22 @@ async function resolveBotUsername(env: Env, db: PersistedDatabase, botToken: str
   if (!botToken) return '';
   const cached = botUsernameCache.get(botToken);
   if (cached) return cached;
+  const kvKey = `tg_bot_username:${botToken.slice(-12)}`;
+  if (env.CAFE_KV) {
+    const kvCached = await kvGet(env, kvKey).catch(() => null);
+    if (kvCached) {
+      botUsernameCache.set(botToken, kvCached);
+      return kvCached;
+    }
+  }
   try {
     const meRes = await fetchWithTimeout(`https://api.telegram.org/bot${botToken}/getMe`, {}, 3500);
     const meData = (await meRes.json()) as { ok?: boolean; result?: { username?: string } };
     if (meData.ok && meData.result?.username) {
       botUsernameCache.set(botToken, meData.result.username);
+      if (env.CAFE_KV) {
+        await kvPut(env, kvKey, meData.result.username, 86400).catch(() => {});
+      }
       return meData.result.username;
     }
   } catch {
@@ -3344,9 +3387,174 @@ async function handleApiRequest(
     : envAppUrl.startsWith('https://')
       ? envAppUrl
       : '';
+  // Ultra-fast path for Telegram login polling: avoid loading full DB JSON on every 1s poll while still waiting
+  if (path === '/api/auth/telegram/poll-link' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const nonce = String(body.nonce || '').trim();
+    const pollSecret = String(body.pollSecret || '').trim();
+    const forceCheck = Boolean(body.forceCheck);
+    const [rawSess, rawRes, rawStart] = await Promise.all([
+      kvGet(env, `tg:${nonce}`),
+      kvGet(env, `tg_res:${nonce}`),
+      kvGet(env, `tg_start:${nonce}`),
+    ]);
+    const parsedRes = safeJsonParse<TelegramLinkSession>(rawRes);
+    const parsedStart = safeJsonParse<TelegramLinkSession>(rawStart);
+    const parsedBase = safeJsonParse<TelegramLinkSession>(rawSess);
+    const parsedSess = parsedRes || parsedStart || parsedBase;
+    if (!parsedSess) return jsonResponse({ ok: false, error: 'តំណភ្ជាប់ផុតកំណត់ហើយ' }, 404);
+    if (parsedSess.expiresAt < Date.now()) {
+      await Promise.all([
+        kvDelete(env, `tg:${nonce}`),
+        kvDelete(env, `tg_res:${nonce}`),
+        kvDelete(env, `tg_start:${nonce}`),
+      ]);
+      return jsonResponse({ ok: false, error: 'តំណភ្ជាប់ផុតកំណត់ហើយ' }, 404);
+    }
+    const authSecret = parsedBase?.pollSecret || parsedSess.pollSecret;
+    if (authSecret && (!pollSecret || !safeEqualHex(pollSecret, authSecret))) {
+      return jsonResponse({ ok: false, error: 'មិនមានសិទ្ធិពិនិត្យវគ្គផ្ទៀងផ្ទាត់នេះទេ' }, 403);
+    }
+    const isReadyToFinalize =
+      Boolean(parsedSess.error) ||
+      (parsedSess.mode === 'login' && Boolean(parsedSess.verifiedUser && parsedSess.approvedByTelegram)) ||
+      (parsedSess.mode === 'contact' && Boolean(parsedSess.verifiedUser && parsedSess.verifiedPhone));
+
+    if (!isReadyToFinalize && !forceCheck && env.CAFE_KV && isWebhookCapableOrigin(workerPublicOrigin)) {
+      // Check cached webhook indicator directly so we skip BOTH loadDb AND Telegram getUpdates
+      const tokenHint = await kvGet(env, `tg_active_webhook_hint:${workerPublicOrigin}`).catch(() => null);
+      if (tokenHint === '1') {
+        const step = !parsedSess.startedByTelegramId
+          ? 'awaiting_start'
+          : parsedSess.mode === 'login'
+            ? 'awaiting_approval'
+            : 'awaiting_contact';
+        return jsonResponse({
+          ok: true,
+          linked: false,
+          step,
+          verifyCode: parsedSess.verifyCode,
+        });
+      }
+    }
+
+    // Fall through to full DB load only when finalizing, manual forceCheck, or webhook not cached
+    const dbPoll = await loadDb(env);
+    let session: TelegramLinkSession = parsedSess;
+    const finalizeFast = async (target: TelegramLinkSession) => {
+      await Promise.all([
+        kvDelete(env, `tg:${nonce}`),
+        kvDelete(env, `tg_res:${nonce}`),
+        kvDelete(env, `tg_start:${nonce}`),
+      ]);
+      if (target.error) {
+        return jsonResponse({ ok: false, error: target.error }, 409);
+      }
+      if (target.mode === 'login' && !target.approvedByTelegram) {
+        return jsonResponse(
+          { ok: false, error: 'សូមចុចប៊ូតុង «✅ អនុញ្ញាតចូល» នៅក្នុង Telegram Bot ជាមុនសិន' },
+          409
+        );
+      }
+      const verifiedPhone = target.verifiedPhone;
+      if (target.expectedPhone && verifiedPhone && target.expectedPhone !== verifiedPhone) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: `លេខទូរស័ព្ទដែលបាន Share តាម Telegram (${verifiedPhone}) មិនត្រូវគ្នានឹងលេខ (${target.expectedPhone}) ទេ!`,
+          },
+          409
+        );
+      }
+      const upsertRes = upsertMember(dbPoll, {
+        targetMemberId: target.memberId,
+        name: target.name || target.verifiedUser?.firstName || 'Telegram User',
+        phone: verifiedPhone,
+        phoneVerified: Boolean(verifiedPhone),
+        telegramUsername: target.verifiedUser?.username ? `@${target.verifiedUser.username}` : '',
+        telegramId: target.verifiedUser?.id,
+        telegramVerified: true,
+      });
+      if (!upsertRes.ok) {
+        return jsonResponse({ ok: false, error: upsertRes.error }, 409);
+      }
+      const member = upsertRes.member;
+      await saveDb(env, dbPoll);
+      const botTokenCard = getEffectiveBotToken(env, dbPoll);
+      if (botTokenCard && member.telegramId) {
+        const tgChatId = String(member.telegramId);
+        runBg(
+          (async () => {
+            if (await wasMemberCardSentRecently(env, tgChatId)) return;
+            await markMemberCardSentRecently(env, tgChatId);
+            await sendMemberCardToTelegram(
+              dbPoll,
+              botTokenCard,
+              tgChatId,
+              member,
+              workerPublicOrigin,
+              `<b>កាតសមាជិក &amp; QR សន្សំកែវ · ${escapeTgHtml(getShopBrandTitle(dbPoll))}</b>\n<i>ចុះឈ្មោះ / ចូលគណនីជោគជ័យ!</i>`
+            );
+            await sendTelegramBotMessage(
+              botTokenCard,
+              tgChatId,
+              `ចុចប៊ូតុង <b>«កាតសន្សំកែវរបស់ខ្ញុំ»</b> ឬវាយពាក្យ <code>/card</code> ដើម្បីពិនិត្យកាត &amp; QR សមាជិកបានគ្រប់ពេល។`,
+              getMemberBotReplyKeyboard(member, workerPublicOrigin)
+            );
+          })()
+        );
+      }
+      const token = await signSessionToken(
+        dbPoll.sessionSecret,
+        member.id,
+        'member',
+        7 * 24 * 3600 * 1000,
+        member.tokenVersion || 1
+      );
+      return jsonResponse({ ok: true, linked: true, token, member: toPublicMember(member) });
+    };
+
+    if (isReadyToFinalize) return finalizeFast(session);
+
+    const botToken = getEffectiveBotToken(env, dbPoll);
+    if (botToken) {
+      const webhookCached = env.CAFE_KV
+        ? await kvGet(env, `tg_webhook_url:${botToken.slice(-12)}`).catch(() => null)
+        : null;
+      if (webhookCached && env.CAFE_KV && isWebhookCapableOrigin(workerPublicOrigin)) {
+        runBg(kvPut(env, `tg_active_webhook_hint:${workerPublicOrigin}`, '1', 3600));
+      }
+      if (!webhookCached || forceCheck) {
+        const updatedSess = await processTelegramUpdates(env, dbPoll, botToken, nonce, session, workerPublicOrigin);
+        if (updatedSess) session = updatedSess;
+      }
+    }
+
+    const readyAfter =
+      Boolean(session.error) ||
+      (session.mode === 'login' && Boolean(session.verifiedUser && session.approvedByTelegram)) ||
+      (session.mode === 'contact' && Boolean(session.verifiedUser && session.verifiedPhone));
+    if (readyAfter) return finalizeFast(session);
+
+    const step = !session.startedByTelegramId
+      ? 'awaiting_start'
+      : session.mode === 'login'
+        ? 'awaiting_approval'
+        : 'awaiting_contact';
+    return jsonResponse({
+      ok: true,
+      linked: false,
+      step,
+      verifyCode: session.verifyCode,
+    });
+  }
+
   const db = await loadDb(env);
 
   if (path === '/api/telegram/webhook' && method === 'POST') {
+    if (env.CAFE_KV && isWebhookCapableOrigin(workerPublicOrigin)) {
+      runBg(kvPut(env, `tg_active_webhook_hint:${workerPublicOrigin}`, '1', 3600));
+    }
     try {
       const botToken = getEffectiveBotToken(env, db);
       if (!botToken) return jsonResponse({ ok: true });
@@ -3845,9 +4053,15 @@ async function handleApiRequest(
       return jsonResponse({ ok: false, error: 'មិនអាចទាញយក Bot Username បានទេ' }, 503);
     }
     if (env.CAFE_KV && isWebhookCapableOrigin(workerPublicOrigin)) {
-      await ensureTelegramWebhook(env, botToken, workerPublicOrigin);
+      runBg(
+        ensureTelegramWebhook(env, botToken, workerPublicOrigin).then(async (ok) => {
+          if (ok) {
+            await kvPut(env, `tg_active_webhook_hint:${workerPublicOrigin}`, '1', 3600);
+          }
+        })
+      );
     } else if (!env.CAFE_KV) {
-      await deleteTelegramWebhookKeepPending(botToken);
+      runBg(deleteTelegramWebhookKeepPending(botToken));
     }
 
     const body = await readJsonBody(req);
@@ -3887,120 +4101,6 @@ async function handleApiRequest(
       botUsername,
       deepLink: `https://t.me/${botUsername}?start=${nonce}`,
       expiresInSeconds: 600,
-    });
-  }
-
-  // 6. Telegram Bot Poll Link
-  if (path === '/api/auth/telegram/poll-link' && method === 'POST') {
-    const body = await readJsonBody(req);
-    const nonce = String(body.nonce || '').trim();
-    const pollSecret = String(body.pollSecret || '').trim();
-    const rawSess = await kvGet(env, `tg:${nonce}`);
-    const parsedSess = safeJsonParse<TelegramLinkSession>(rawSess);
-    if (!parsedSess) return jsonResponse({ ok: false, error: 'តំណភ្ជាប់ផុតកំណត់ហើយ' }, 404);
-    let session: TelegramLinkSession = parsedSess;
-    if (session.expiresAt < Date.now()) {
-      await kvDelete(env, `tg:${nonce}`);
-      return jsonResponse({ ok: false, error: 'តំណភ្ជាប់ផុតកំណត់ហើយ' }, 404);
-    }
-    if (session.pollSecret && (!pollSecret || !safeEqualHex(pollSecret, session.pollSecret))) {
-      return jsonResponse({ ok: false, error: 'មិនមានសិទ្ធិពិនិត្យវគ្គផ្ទៀងផ្ទាត់នេះទេ' }, 403);
-    }
-
-    const finalize = async (target: TelegramLinkSession) => {
-      await kvDelete(env, `tg:${nonce}`);
-      if (target.error) {
-        return jsonResponse({ ok: false, error: target.error }, 409);
-      }
-      if (target.mode === 'login' && !target.approvedByTelegram) {
-        return jsonResponse(
-          { ok: false, error: 'សូមចុចប៊ូតុង «✅ អនុញ្ញាតចូល» នៅក្នុង Telegram Bot ជាមុនសិន' },
-          409
-        );
-      }
-      // Never accept unverified session phone; ONLY accept target.verifiedPhone from Telegram Share Contact
-      const verifiedPhone = target.verifiedPhone;
-      if (target.expectedPhone && verifiedPhone && target.expectedPhone !== verifiedPhone) {
-        return jsonResponse(
-          {
-            ok: false,
-            error: `លេខទូរស័ព្ទដែលបាន Share តាម Telegram (${verifiedPhone}) មិនត្រូវគ្នានឹងលេខ (${target.expectedPhone}) ទេ!`,
-          },
-          409
-        );
-      }
-      const upsertRes = upsertMember(db, {
-        targetMemberId: target.memberId,
-        name: target.name || target.verifiedUser?.firstName || 'Telegram User',
-        phone: verifiedPhone,
-        phoneVerified: Boolean(verifiedPhone),
-        telegramUsername: target.verifiedUser?.username ? `@${target.verifiedUser.username}` : '',
-        telegramId: target.verifiedUser?.id,
-        telegramVerified: true,
-      });
-      if (!upsertRes.ok) {
-        return jsonResponse({ ok: false, error: upsertRes.error }, 409);
-      }
-      const member = upsertRes.member;
-      await saveDb(env, db);
-      const botTokenCard = getEffectiveBotToken(env, db);
-      if (botTokenCard && member.telegramId) {
-        const tgChatId = String(member.telegramId);
-        runBg(
-          (async () => {
-            if (await wasMemberCardSentRecently(env, tgChatId)) return;
-            await markMemberCardSentRecently(env, tgChatId);
-            await sendMemberCardToTelegram(
-              db,
-              botTokenCard,
-              tgChatId,
-              member,
-              workerPublicOrigin,
-              `<b>កាតសមាជិក &amp; QR សន្សំកែវ · ${escapeTgHtml(getShopBrandTitle(db))}</b>\n<i>ចុះឈ្មោះ / ចូលគណនីជោគជ័យ!</i>`
-            );
-            await sendTelegramBotMessage(
-              botTokenCard,
-              tgChatId,
-              `ចុចប៊ូតុង <b>«កាតសន្សំកែវរបស់ខ្ញុំ»</b> ឬវាយពាក្យ <code>/card</code> ដើម្បីពិនិត្យកាត &amp; QR សមាជិកបានគ្រប់ពេល។`,
-              getMemberBotReplyKeyboard(member, workerPublicOrigin)
-            );
-          })()
-        );
-      }
-      const token = await signSessionToken(
-        db.sessionSecret,
-        member.id,
-        'member',
-        7 * 24 * 3600 * 1000,
-        member.tokenVersion || 1
-      );
-      return jsonResponse({ ok: true, linked: true, token, member: toPublicMember(member) });
-    };
-
-    if (session.error) return finalize(session);
-    if (session.mode === 'login' && session.verifiedUser && session.approvedByTelegram) return finalize(session);
-    if (session.mode === 'contact' && session.verifiedUser && session.verifiedPhone) return finalize(session);
-
-    const botToken = getEffectiveBotToken(env, db);
-    if (botToken) {
-      const updatedSess = await processTelegramUpdates(env, db, botToken, nonce, session, workerPublicOrigin);
-      if (updatedSess) session = updatedSess;
-    }
-
-    if (session.error) return finalize(session);
-    if (session.mode === 'login' && session.verifiedUser && session.approvedByTelegram) return finalize(session);
-    if (session.mode === 'contact' && session.verifiedUser && session.verifiedPhone) return finalize(session);
-
-    const step = !session.startedByTelegramId
-      ? 'awaiting_start'
-      : session.mode === 'login'
-      ? 'awaiting_approval'
-      : 'awaiting_contact';
-    return jsonResponse({
-      ok: true,
-      linked: false,
-      step,
-      verifyCode: session.verifyCode,
     });
   }
 
@@ -5279,9 +5379,10 @@ async function handleApiRequest(
     const sorted = [...db.orders]
       .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
       .map((o) => {
-        const hasSlip =
+        const inlineSlip =
           typeof o.paymentSlipImg === 'string' && o.paymentSlipImg.startsWith('data:image/');
-        if (includeSlips || !hasSlip) {
+        const hasSlip = inlineSlip || Boolean(o.hasPaymentSlip);
+        if (includeSlips || !inlineSlip) {
           return hasSlip ? { ...o, hasPaymentSlip: true } : o;
         }
         const rest = { ...o };
@@ -5299,10 +5400,18 @@ async function handleApiRequest(
       path.slice('/api/orders/'.length, path.length - '/slip'.length)
     ).trim();
     const order = db.orders.find((o) => String(o.id) === orderId);
-    if (!order || typeof order.paymentSlipImg !== 'string' || !order.paymentSlipImg.startsWith('data:image/')) {
+    let slipData =
+      order && typeof order.paymentSlipImg === 'string' && order.paymentSlipImg.startsWith('data:image/')
+        ? order.paymentSlipImg
+        : '';
+    if (!slipData && order && env.CAFE_KV) {
+      const kvSlip = await kvGet(env, `slip:${orderId}`).catch(() => null);
+      if (kvSlip && kvSlip.startsWith('data:image/')) slipData = kvSlip;
+    }
+    if (!slipData) {
       return jsonResponse({ ok: false, error: 'រកមិនឃើញរូប Slip ទេ' }, 404);
     }
-    return jsonResponse({ ok: true, paymentSlipImg: order.paymentSlipImg });
+    return jsonResponse({ ok: true, paymentSlipImg: slipData });
   }
 
   if (path === '/api/orders' && method === 'POST') {

@@ -272,9 +272,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ nonce, pollSecret: secret }),
+            body: JSON.stringify({
+              nonce,
+              pollSecret: secret,
+              ...(manual ? { forceCheck: true } : {}),
+            }),
           },
-          8000
+          5500
         );
         const data = await res.json();
         if (data?.ok && data.linked && data.member) {
@@ -347,7 +351,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       if (!stopped && document.visibilityState !== 'hidden') {
         pollTelegramNonce(tgNonce, tgPollSecret);
       }
-    }, 2000);
+    }, 1000);
 
     const handleReturnFromTelegram = () => {
       if (!stopped && document.visibilityState !== 'hidden') {
@@ -355,12 +359,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       }
     };
     window.addEventListener('focus', handleReturnFromTelegram);
+    window.addEventListener('pageshow', handleReturnFromTelegram);
     document.addEventListener('visibilitychange', handleReturnFromTelegram);
 
     return () => {
       stopped = true;
       clearInterval(timer);
       window.removeEventListener('focus', handleReturnFromTelegram);
+      window.removeEventListener('pageshow', handleReturnFromTelegram);
       document.removeEventListener('visibilitychange', handleReturnFromTelegram);
     };
   }, [isOpen, tgWaiting, tgNonce, tgPollSecret, pollTelegramNonce]);
@@ -519,19 +525,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setTgStep('awaiting_start');
         setTgRemainingSec(Number(data.expiresInSeconds) || 600);
         if (data.botUsername) setTgBotUsername(data.botUsername);
-
-        try {
-          const qrUrl = await QRCode.toDataURL(data.deepLink, {
-            width: 176,
-            margin: 1,
-            color: { dark: '#1C1917', light: '#FFFFFF' },
-          });
-          setTgQrDataUrl(qrUrl);
-        } catch {
-          setTgQrDataUrl('');
-        }
-
         setTgWaiting(true);
+
+        QRCode.toDataURL(data.deepLink, {
+          width: 176,
+          margin: 1,
+          color: { dark: '#1C1917', light: '#FFFFFF' },
+        })
+          .then((qrUrl) => setTgQrDataUrl(qrUrl))
+          .catch(() => setTgQrDataUrl(''));
       } catch {
         setAuthError(isEn ? 'Could not reach server.' : 'មិនអាចភ្ជាប់ទៅកាន់ Server បានទេ');
       } finally {
