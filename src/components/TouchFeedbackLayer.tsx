@@ -8,7 +8,11 @@ export function TouchFeedbackLayer() {
       typeof window !== 'undefined' &&
       window.matchMedia &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReduced) return;
+    const isDesktopFinePointer =
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+    if (prefersReduced || isDesktopFinePointer) return;
 
     const handlePointerDown = (e: PointerEvent) => {
       const host = hostRef.current;

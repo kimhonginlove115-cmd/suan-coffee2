@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import {
   Banknote,
   CheckCircle2,

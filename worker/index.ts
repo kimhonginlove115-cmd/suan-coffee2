@@ -6458,6 +6458,13 @@ export default {
         const metaDb = cachedMeta
           ? ({ shopSettings: cachedMeta } as PersistedDatabase)
           : await loadDb(env);
+        if (!cachedMeta && env.CAFE_KV && metaDb?.shopSettings) {
+          const metaPayload = JSON.stringify({
+            brandTitle: metaDb.shopSettings.brandTitle || '',
+            shopName: metaDb.shopSettings.shopName || '',
+          });
+          ctx.waitUntil(kvPut(env, 'shop_meta_cache_v1', metaPayload).catch(() => {}));
+        }
         const transformed = injectShopMetaHtml(rawHtml, metaDb, request.url);
         const headers = new Headers(assetRes.headers);
         headers.set('Content-Type', 'text/html; charset=utf-8');

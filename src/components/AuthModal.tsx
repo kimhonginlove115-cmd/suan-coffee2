@@ -419,11 +419,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     w.onEmeraldTelegramAuth = async (user: Record<string, unknown>) => {
       setAuthError('');
       try {
-        const res = await fetch('/api/auth/telegram/verify-widget', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(user),
-        });
+        const res = await fetchWithTimeout(
+          '/api/auth/telegram/verify-widget',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(user),
+          },
+          10000
+        );
         const data = await res.json();
         if (data?.ok && data.member) {
           onAuthenticated(data.member, data.token || null);
@@ -846,7 +850,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+          className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
           onClick={(e) => {
             if (e.target === e.currentTarget) onClose();
           }}
@@ -1117,6 +1121,32 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                                         <span>{isEn ? 'Check Now' : 'ពិនិត្យភ្លាម'}</span>
                                       </button>
                                   </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (!tgDeepLink) return;
+                                      if (navigator.clipboard?.writeText) {
+                                        navigator.clipboard
+                                          .writeText(tgDeepLink)
+                                          .then(() =>
+                                            onToast(
+                                              isEn
+                                                ? 'Copied Telegram link — paste it in Telegram!'
+                                                : 'បានចម្លងតំណ Telegram — អាច Paste ចូល Telegram បាន!'
+                                            )
+                                          )
+                                          .catch(() =>
+                                            onToast(isEn ? 'Could not copy link.' : 'មិនអាចចម្លងតំណបានទេ។')
+                                          );
+                                      }
+                                    }}
+                                    className="w-full min-h-[36px] px-3 bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 font-semibold rounded-xl text-[11px] flex items-center justify-center gap-1.5 transition"
+                                  >
+                                    <Copy className="w-3.5 h-3.5 shrink-0" />
+                                    <span>
+                                      {isEn ? 'Copy Link (for Desktop / Web)' : 'ចម្លងតំណ (សម្រាប់កុំព្យូទ័រ)'}
+                                    </span>
+                                  </button>
                                 </div>
                               </div>
 

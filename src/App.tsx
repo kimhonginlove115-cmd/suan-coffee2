@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion, useReducedMotion, useScroll, useSpring } from 'motion/react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Armchair,
   ArrowRight,
@@ -94,17 +94,44 @@ import {
   unlockAudio,
 } from './utils/sound';
 import { CoffeeCupSteamIllustration, DeliveryRiderIllustration } from './components/AnimatedIllustrations';
-import { AuthModal } from './components/AuthModal';
-import { LocationPickerModal } from './components/LocationPickerModal';
-import { ItemCustomizerModal } from './components/ItemCustomizerModal';
-import { CartModal, type VerifiedPaymentState } from './components/CartModal';
-import { OrderTrackerModal, ReceiptModal } from './components/ReceiptAndTrackerModals';
-import { DriverConsole, LiveTrackModal } from './components/LiveTrackAndDriver';
-import { AdminDashboard, AdminPinModal } from './components/AdminDashboard';
+import type { VerifiedPaymentState } from './components/CartModal';
 import { TouchFeedbackLayer } from './components/TouchFeedbackLayer';
 import { SocialLinksBar } from './components/SocialLinksBar';
-import { MemberCardModal } from './components/MemberCardModal';
 import { resolveCardTemplate } from './utils/cardTemplates';
+
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
+);
+const LocationPickerModal = lazy(() =>
+  import('./components/LocationPickerModal').then((m) => ({ default: m.LocationPickerModal }))
+);
+const ItemCustomizerModal = lazy(() =>
+  import('./components/ItemCustomizerModal').then((m) => ({ default: m.ItemCustomizerModal }))
+);
+const CartModal = lazy(() =>
+  import('./components/CartModal').then((m) => ({ default: m.CartModal }))
+);
+const OrderTrackerModal = lazy(() =>
+  import('./components/ReceiptAndTrackerModals').then((m) => ({ default: m.OrderTrackerModal }))
+);
+const ReceiptModal = lazy(() =>
+  import('./components/ReceiptAndTrackerModals').then((m) => ({ default: m.ReceiptModal }))
+);
+const DriverConsole = lazy(() =>
+  import('./components/LiveTrackAndDriver').then((m) => ({ default: m.DriverConsole }))
+);
+const LiveTrackModal = lazy(() =>
+  import('./components/LiveTrackAndDriver').then((m) => ({ default: m.LiveTrackModal }))
+);
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const AdminPinModal = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminPinModal }))
+);
+const MemberCardModal = lazy(() =>
+  import('./components/MemberCardModal').then((m) => ({ default: m.MemberCardModal }))
+);
 
 function getCategoryIcon(cat: string) {
   const c = cat.toLowerCase();
@@ -121,12 +148,6 @@ function getCategoryIcon(cat: string) {
 
 export default function App() {
   const shouldReduceMotion = useReducedMotion();
-  const { scrollYProgress } = useScroll();
-  const smoothScrollProgress = useSpring(scrollYProgress, {
-    stiffness: 240,
-    damping: 32,
-    restDelta: 0.001,
-  });
 
   const [lang, setLang] = useState<AppLang>(() => {
     if (typeof window !== 'undefined') {
@@ -384,7 +405,12 @@ export default function App() {
     const cleanupAudio = initAudioUnlocker();
     const onScroll = () => setShowScrollTop(window.scrollY > 520);
     window.addEventListener('scroll', onScroll, { passive: true });
+    const idleTimer = window.setTimeout(() => {
+      void import('./components/AuthModal');
+      void import('./components/CartModal');
+    }, 1500);
     return () => {
+      window.clearTimeout(idleTimer);
       cleanupAudio();
       window.removeEventListener('scroll', onScroll);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -1145,7 +1171,7 @@ export default function App() {
         fetchOrdersFromSources();
       }
     };
-    const timer = setInterval(handleImmediateRefresh, 1500);
+    const timer = setInterval(handleImmediateRefresh, 2500);
     window.addEventListener('focus', handleImmediateRefresh);
     document.addEventListener('visibilitychange', handleImmediateRefresh);
     return () => {
@@ -2377,26 +2403,34 @@ export default function App() {
             exit={shouldReduceMotion ? undefined : { opacity: 0, y: -8 }}
             transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
           >
-            <DriverConsole
-              lang={lang}
-              onChangeLang={setLang}
-              order={activeDriverOrder}
-              orders={orders}
-              shopSettings={shopSettings}
-              onSelectOrder={(id) => setActiveDriverOrderId(id)}
-              onExit={() => setViewMode(isAdminUnlocked ? 'admin' : 'customer')}
-              onUpdateDriverCoords={handleUpdateDriverCoords}
-              onUpdateDriverInfo={handleUpdateDriverInfo}
-              onCompleteDelivery={(id) => {
-                handleUpdateDriverInfo(id, { deliveredAt: Date.now() }, 'Completed');
-                showToast(isEn ? '✅ Delivery completed!' : '✅ បានបញ្ចប់ការដឹកជញ្ជូន!');
-                const nextRemaining = orders.find(
-                  (o) => o.type === 'delivery' && o.status !== 'Completed' && o.id !== id
-                );
-                setActiveDriverOrderId(nextRemaining ? nextRemaining.id : null);
-              }}
-              onToast={showToast}
-            />
+            <Suspense
+              fallback={
+                <div className="min-h-screen flex items-center justify-center bg-[#F6F8F7] text-[#0D4A3E] text-sm font-bold">
+                  {isEn ? 'Loading Driver Console...' : 'កំពុងបើកផ្ទាំងអ្នកដឹក...'}
+                </div>
+              }
+            >
+              <DriverConsole
+                lang={lang}
+                onChangeLang={setLang}
+                order={activeDriverOrder}
+                orders={orders}
+                shopSettings={shopSettings}
+                onSelectOrder={(id) => setActiveDriverOrderId(id)}
+                onExit={() => setViewMode(isAdminUnlocked ? 'admin' : 'customer')}
+                onUpdateDriverCoords={handleUpdateDriverCoords}
+                onUpdateDriverInfo={handleUpdateDriverInfo}
+                onCompleteDelivery={(id) => {
+                  handleUpdateDriverInfo(id, { deliveredAt: Date.now() }, 'Completed');
+                  showToast(isEn ? '✅ Delivery completed!' : '✅ បានបញ្ចប់ការដឹកជញ្ជូន!');
+                  const nextRemaining = orders.find(
+                    (o) => o.type === 'delivery' && o.status !== 'Completed' && o.id !== id
+                  );
+                  setActiveDriverOrderId(nextRemaining ? nextRemaining.id : null);
+                }}
+                onToast={showToast}
+              />
+            </Suspense>
           </motion.div>
         )}
 
@@ -2408,6 +2442,13 @@ export default function App() {
             exit={shouldReduceMotion ? undefined : { opacity: 0, y: -8 }}
             transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
           >
+            <Suspense
+              fallback={
+                <div className="min-h-screen flex items-center justify-center bg-[#F6F8F7] text-[#0D4A3E] text-sm font-bold">
+                  {isEn ? 'Loading Dashboard...' : 'កំពុងបើកផ្ទាំងគ្រប់គ្រង...'}
+                </div>
+              }
+            >
             <AdminDashboard
           lang={lang}
           onChangeLang={setLang}
@@ -2543,6 +2584,7 @@ export default function App() {
             }}
             onToast={showToast}
           />
+            </Suspense>
           </motion.div>
         )}
 
@@ -2556,7 +2598,7 @@ export default function App() {
             className="min-h-screen flex flex-col justify-between pb-24 lg:pb-10"
           >
           <div>
-            <header className="sticky top-0 z-30 bg-white/92 backdrop-blur-md border-b border-slate-200/80 shadow-[0_1px_12px_rgba(15,23,42,0.04)]">
+            <header className="sticky top-0 z-30 bg-white/95 border-b border-slate-200/80 shadow-[0_1px_12px_rgba(15,23,42,0.04)]">
               <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-8">
                 <a
                   href="#top"
@@ -2699,12 +2741,6 @@ export default function App() {
                   </motion.button>
                 </div>
               </div>
-              {!shouldReduceMotion && (
-                <motion.div
-                  style={{ scaleX: smoothScrollProgress }}
-                  className="origin-left h-[2px] w-full bg-gradient-to-r from-[#0D4A3E] via-amber-400 to-[#0D4A3E]/80"
-                />
-              )}
             </header>
 
             <main id="top" className="max-w-7xl mx-auto px-3 sm:px-6 pt-3 sm:pt-6 space-y-5 sm:space-y-8">
@@ -2832,11 +2868,7 @@ export default function App() {
                 >
                   <div
                     aria-hidden="true"
-                    className="hero-glow-drift pointer-events-none absolute -top-24 -right-24 w-72 h-72 rounded-full bg-amber-400/12 blur-2xl"
-                  />
-                  <div
-                    aria-hidden="true"
-                    className="hero-glow-drift pointer-events-none absolute -bottom-24 -left-16 w-64 h-64 rounded-full bg-emerald-300/10 blur-2xl"
+                    className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_92%_8%,rgba(251,191,36,0.16),transparent_42%),radial-gradient(circle_at_8%_94%,rgba(110,231,183,0.12),transparent_45%)]"
                   />
 
                   <div className="relative z-10 flex items-center justify-between gap-3 sm:grid sm:grid-cols-12 sm:gap-6">
@@ -4249,175 +4281,211 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      <AuthModal
-        lang={lang}
-        isOpen={isAuthOpen}
-        onClose={() => {
-          setIsAuthOpen(false);
-          setAuthPrefillPhone('');
-        }}
-        currentMember={currentMember}
-        authToken={authToken}
-        shopSettings={shopSettings}
-        orders={orders}
-        myOrderIds={myOrderIds}
-        prefillPhone={authPrefillPhone}
-        onAuthenticated={handleAuthenticated}
-        onLogout={handleLogout}
-        onReorder={handleReorder}
-        onSubmitFeedback={handleSubmitOrderFeedback}
-        onRefreshOrders={fetchOrdersFromSources}
-        onOpenLiveTrack={(orderId) => {
-          setIsAuthOpen(false);
-          setLiveTrackOrderId(orderId);
-        }}
-        onToast={showToast}
-      />
+      {isAuthOpen && (
+        <Suspense fallback={null}>
+          <AuthModal
+            lang={lang}
+            isOpen={isAuthOpen}
+            onClose={() => {
+              setIsAuthOpen(false);
+              setAuthPrefillPhone('');
+            }}
+            currentMember={currentMember}
+            authToken={authToken}
+            shopSettings={shopSettings}
+            orders={orders}
+            myOrderIds={myOrderIds}
+            prefillPhone={authPrefillPhone}
+            onAuthenticated={handleAuthenticated}
+            onLogout={handleLogout}
+            onReorder={handleReorder}
+            onSubmitFeedback={handleSubmitOrderFeedback}
+            onRefreshOrders={fetchOrdersFromSources}
+            onOpenLiveTrack={(orderId) => {
+              setIsAuthOpen(false);
+              setLiveTrackOrderId(orderId);
+            }}
+            onToast={showToast}
+          />
+        </Suspense>
+      )}
 
-      <AdminPinModal
-        lang={lang}
-        isOpen={isPinOpen}
-        onClose={() => setIsPinOpen(false)}
-        onSuccess={(token) => {
-          setIsPinOpen(false);
-          setAdminToken(token);
-          safeSessionSet('cafe_admin_token', token);
-          setViewMode('admin');
-        }}
-      />
+      {isPinOpen && (
+        <Suspense fallback={null}>
+          <AdminPinModal
+            lang={lang}
+            isOpen={isPinOpen}
+            onClose={() => setIsPinOpen(false)}
+            onSuccess={(token) => {
+              setIsPinOpen(false);
+              setAdminToken(token);
+              safeSessionSet('cafe_admin_token', token);
+              setViewMode('admin');
+            }}
+          />
+        </Suspense>
+      )}
 
-      <LocationPickerModal
-        lang={lang}
-        isOpen={locationPickerState.open}
-        purpose={locationPickerState.purpose}
-        shopSettings={shopSettings}
-        initialCoords={selectedCoords}
-        initialAddress={pickedAddressName}
-        cartSubtotal={cartSubtotal}
-        onClose={() => setLocationPickerState((s) => ({ ...s, open: false }))}
-        onConfirmCustomer={(coords, addr) => {
-          setSelectedCoords(coords);
-          setPickedAddressName(addr);
-        }}
-        onConfirmShop={(coords) => {
-          const next = { ...shopSettings, lat: coords.lat, lng: coords.lng };
-          setShopSettings(next);
-          syncShopEverywhere(menuItems, toppings, next);
-          showToast(isEn ? 'Shop location updated!' : 'បានកំណត់ទីតាំងហាងរួចរាល់!');
-        }}
-        onToast={showToast}
-      />
+      {locationPickerState.open && (
+        <Suspense fallback={null}>
+          <LocationPickerModal
+            lang={lang}
+            isOpen={locationPickerState.open}
+            purpose={locationPickerState.purpose}
+            shopSettings={shopSettings}
+            initialCoords={selectedCoords}
+            initialAddress={pickedAddressName}
+            cartSubtotal={cartSubtotal}
+            onClose={() => setLocationPickerState((s) => ({ ...s, open: false }))}
+            onConfirmCustomer={(coords, addr) => {
+              setSelectedCoords(coords);
+              setPickedAddressName(addr);
+            }}
+            onConfirmShop={(coords) => {
+              const next = { ...shopSettings, lat: coords.lat, lng: coords.lng };
+              setShopSettings(next);
+              syncShopEverywhere(menuItems, toppings, next);
+              showToast(isEn ? 'Shop location updated!' : 'បានកំណត់ទីតាំងហាងរួចរាល់!');
+            }}
+            onToast={showToast}
+          />
+        </Suspense>
+      )}
 
-      <ItemCustomizerModal
-        lang={lang}
-        item={customizingItem}
-        toppings={toppings}
-        existingCartQty={customizingItem ? getCartTotalForMenuItem(cart, customizingItem) : 0}
-        onClose={() => setCustomizingItem(null)}
-        onToast={showToast}
-        onAddToCart={handleAddToCart}
-      />
+      {customizingItem && (
+        <Suspense fallback={null}>
+          <ItemCustomizerModal
+            lang={lang}
+            item={customizingItem}
+            toppings={toppings}
+            existingCartQty={getCartTotalForMenuItem(cart, customizingItem)}
+            onClose={() => setCustomizingItem(null)}
+            onToast={showToast}
+            onAddToCart={handleAddToCart}
+          />
+        </Suspense>
+      )}
 
-      <CartModal
-        lang={lang}
-        isOpen={isCartOpen}
-        cart={cart}
-        orderType={orderType}
-        shopSettings={shopSettings}
-        currentMember={currentMember}
-        pickedAddressName={pickedAddressName}
-        selectedCoords={selectedCoords}
-        distanceKm={distanceKm}
-        initialTableNum={activeTableNum}
-        isTableLocked={isTableLocked}
-        maxTableCount={maxTableCount}
-        isShopOpenEffective={shopScheduleStatus.isOpen}
-        shopClosedMessage={shopClosedMessage}
-        onOpenAuth={() => {
-          setIsCartOpen(false);
-          setIsAuthOpen(true);
-        }}
-        onChangeTableNum={(n) => {
-          if (!isTableLocked) {
-            setSelectedTableNum(Math.min(maxTableCount, Math.max(1, n)));
-          }
-        }}
-        onClose={() => setIsCartOpen(false)}
-        onChangeOrderType={handleRequestOrderTypeChange}
-        onChangeQty={handleChangeCartQty}
-        onOpenLocationPicker={() => {
-          if (isTableLocked) return;
-          setLocationPickerState({ open: true, purpose: 'customer' });
-        }}
-        onSubmitOrder={handleSubmitOrder}
-        onToast={showToast}
-      />
+      {isCartOpen && (
+        <Suspense fallback={null}>
+          <CartModal
+            lang={lang}
+            isOpen={isCartOpen}
+            cart={cart}
+            orderType={orderType}
+            shopSettings={shopSettings}
+            currentMember={currentMember}
+            pickedAddressName={pickedAddressName}
+            selectedCoords={selectedCoords}
+            distanceKm={distanceKm}
+            initialTableNum={activeTableNum}
+            isTableLocked={isTableLocked}
+            maxTableCount={maxTableCount}
+            isShopOpenEffective={shopScheduleStatus.isOpen}
+            shopClosedMessage={shopClosedMessage}
+            onOpenAuth={() => {
+              setIsCartOpen(false);
+              setIsAuthOpen(true);
+            }}
+            onChangeTableNum={(n) => {
+              if (!isTableLocked) {
+                setSelectedTableNum(Math.min(maxTableCount, Math.max(1, n)));
+              }
+            }}
+            onClose={() => setIsCartOpen(false)}
+            onChangeOrderType={handleRequestOrderTypeChange}
+            onChangeQty={handleChangeCartQty}
+            onOpenLocationPicker={() => {
+              if (isTableLocked) return;
+              setLocationPickerState({ open: true, purpose: 'customer' });
+            }}
+            onSubmitOrder={handleSubmitOrder}
+            onToast={showToast}
+          />
+        </Suspense>
+      )}
 
-      <ReceiptModal
-        lang={lang}
-        order={receiptState.order}
-        tgUrl={receiptState.tgUrl}
-        shopSettings={shopSettings}
-        onSubmitFeedback={handleSubmitOrderFeedback}
-        onToast={showToast}
-        onClose={() => {
-          safeSessionDel('cafe_last_receipt_id_v15');
-          setReceiptState({ order: null, tgUrl: '' });
-        }}
-        onOpenLiveTrack={(id) => {
-          safeSessionDel('cafe_last_receipt_id_v15');
-          setReceiptState({ order: null, tgUrl: '' });
-          setLiveTrackOrderId(id);
-        }}
-      />
+      {receiptState.order && (
+        <Suspense fallback={null}>
+          <ReceiptModal
+            lang={lang}
+            order={receiptState.order}
+            tgUrl={receiptState.tgUrl}
+            shopSettings={shopSettings}
+            onSubmitFeedback={handleSubmitOrderFeedback}
+            onToast={showToast}
+            onClose={() => {
+              safeSessionDel('cafe_last_receipt_id_v15');
+              setReceiptState({ order: null, tgUrl: '' });
+            }}
+            onOpenLiveTrack={(id) => {
+              safeSessionDel('cafe_last_receipt_id_v15');
+              setReceiptState({ order: null, tgUrl: '' });
+              setLiveTrackOrderId(id);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <OrderTrackerModal
-        lang={lang}
-        isOpen={isTrackerOpen}
-        orders={orders}
-        onClose={() => setIsTrackerOpen(false)}
-        onSelectOrder={(ord) => {
-          setIsTrackerOpen(false);
-          setReceiptState({ order: ord, tgUrl: '' });
-        }}
-        onOpenLiveTrack={(id) => {
-          setIsTrackerOpen(false);
-          setLiveTrackOrderId(id);
-        }}
-      />
+      {isTrackerOpen && (
+        <Suspense fallback={null}>
+          <OrderTrackerModal
+            lang={lang}
+            isOpen={isTrackerOpen}
+            orders={orders}
+            onClose={() => setIsTrackerOpen(false)}
+            onSelectOrder={(ord) => {
+              setIsTrackerOpen(false);
+              setReceiptState({ order: ord, tgUrl: '' });
+            }}
+            onOpenLiveTrack={(id) => {
+              setIsTrackerOpen(false);
+              setLiveTrackOrderId(id);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <LiveTrackModal
-        lang={lang}
-        order={liveTrackOrder}
-        shopSettings={shopSettings}
-        onClose={() => setLiveTrackOrderId(null)}
-        onUpdateCustomerCoords={handleUpdateCustomerCoords}
-        onToast={showToast}
-      />
+      {liveTrackOrder && (
+        <Suspense fallback={null}>
+          <LiveTrackModal
+            lang={lang}
+            order={liveTrackOrder}
+            shopSettings={shopSettings}
+            onClose={() => setLiveTrackOrderId(null)}
+            onUpdateCustomerCoords={handleUpdateCustomerCoords}
+            onToast={showToast}
+          />
+        </Suspense>
+      )}
 
-      <MemberCardModal
-        lang={lang}
-        isOpen={isCardModalOpen}
-        member={currentMember}
-        shopSettings={shopSettings}
-        botUsername={shopSettings.botUsername || capsBotUsername}
-        authToken={authToken}
-        onClose={() => setIsCardModalOpen(false)}
-        onOpenAuth={() => {
-          setIsCardModalOpen(false);
-          setIsAuthOpen(true);
-        }}
-        onOrderNow={() => {
-          setIsCardModalOpen(false);
-          if (cart.length > 0) {
-            setIsCartOpen(true);
-          } else {
-            document.getElementById('menu-section')?.scrollIntoView({ behavior: 'smooth' });
-          }
-        }}
-        onUpdateCardStyle={handleUpdateCardStyle}
-        onToast={showToast}
-      />
+      {isCardModalOpen && (
+        <Suspense fallback={null}>
+          <MemberCardModal
+            lang={lang}
+            isOpen={isCardModalOpen}
+            member={currentMember}
+            shopSettings={shopSettings}
+            botUsername={shopSettings.botUsername || capsBotUsername}
+            authToken={authToken}
+            onClose={() => setIsCardModalOpen(false)}
+            onOpenAuth={() => {
+              setIsCardModalOpen(false);
+              setIsAuthOpen(true);
+            }}
+            onOrderNow={() => {
+              setIsCardModalOpen(false);
+              if (cart.length > 0) {
+                setIsCartOpen(true);
+              } else {
+                document.getElementById('menu-section')?.scrollIntoView({ behavior: 'smooth' });
+              }
+            }}
+            onUpdateCardStyle={handleUpdateCardStyle}
+            onToast={showToast}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

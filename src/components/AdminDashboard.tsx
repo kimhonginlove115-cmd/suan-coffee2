@@ -3083,7 +3083,7 @@ export function AdminDashboard({
       {/* Main Operations Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Sticky Top Operations Header */}
-        <header className="no-print sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 sm:px-5 lg:px-6 h-14 flex items-center justify-between gap-2.5">
+        <header className="no-print sticky top-0 z-30 bg-white border-b border-slate-200 px-3 sm:px-5 lg:px-6 h-14 flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -6710,7 +6710,7 @@ export function AdminDashboard({
       {/* Mobile Fixed Bottom Quick Switcher for Core Staff Tabs */}
       <nav
         aria-label={isEn ? 'Mobile navigation' : 'ម៉ឺនុយរហ័សទូរស័ព្ទ'}
-        className="lg:hidden no-print fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-1.5 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] grid grid-cols-5 gap-1 shadow-[0_-4px_20px_rgba(15,23,42,0.06)]"
+        className="lg:hidden no-print fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 px-1.5 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] grid grid-cols-5 gap-1 shadow-[0_-4px_20px_rgba(15,23,42,0.06)]"
       >
         {(
           [

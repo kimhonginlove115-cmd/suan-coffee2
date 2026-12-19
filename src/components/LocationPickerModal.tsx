@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { Crosshair, MapPin, Search, Store, X } from 'lucide-react';
 import type { AppLang, Coords, ShopSettings } from '../types';
 import { computeDeliveryFee, extractCoordsFromMapText, fetchWithTimeout, getDistanceKm } from '../utils/cafeUtils';
