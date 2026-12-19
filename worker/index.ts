@@ -1701,16 +1701,55 @@ function upsertMember(
   return { ok: true, member: rec };
 }
 
+function isSafeTelegramWebAppUrl(origin: string): boolean {
+  const clean = String(origin || '').trim().replace(/\/+$/, '');
+  if (!clean.startsWith('https://')) return false;
+  try {
+    const u = new URL(clean);
+    const host = u.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host === '127.0.0.1' || host.endsWith('.local')) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function stripWebAppMarkup(
+  replyMarkup?: Record<string, unknown>
+): Record<string, unknown> | undefined {
+  if (!replyMarkup) return undefined;
+  const copy: Record<string, unknown> = { ...replyMarkup };
+  if (Array.isArray(copy.inline_keyboard)) {
+    const cleanedRows = (copy.inline_keyboard as Array<Array<Record<string, unknown>>>)
+      .map((row) => row.filter((btn) => !('web_app' in btn)))
+      .filter((row) => row.length > 0);
+    if (cleanedRows.length > 0) copy.inline_keyboard = cleanedRows;
+    else delete copy.inline_keyboard;
+  }
+  if (Array.isArray(copy.keyboard)) {
+    const cleanedRows = (copy.keyboard as Array<Array<Record<string, unknown>>>)
+      .map((row) => row.filter((btn) => !('web_app' in btn)))
+      .filter((row) => row.length > 0);
+    if (cleanedRows.length > 0) copy.keyboard = cleanedRows;
+    else delete copy.keyboard;
+  }
+  return Object.keys(copy).length > 0 ? copy : undefined;
+}
+
 async function sendTelegramBotMessage(
   botToken: string,
   chatId: string,
   text: string,
   replyMarkup?: Record<string, unknown>
-): Promise<{ ok: boolean; messageId?: number }> {
+): Promise<{ ok: boolean; messageId?: number; description?: string }> {
   if (!botToken || !chatId) return { ok: false };
-  try {
-    const body: Record<string, unknown> = { chat_id: chatId.trim(), text, parse_mode: 'HTML' };
-    if (replyMarkup) body.reply_markup = replyMarkup;
+  const attempt = async (useHtml: boolean, markup?: Record<string, unknown>) => {
+    const body: Record<string, unknown> = {
+      chat_id: chatId.trim(),
+      text,
+      ...(useHtml ? { parse_mode: 'HTML' } : {}),
+    };
+    if (markup) body.reply_markup = markup;
     const resp = await fetchWithTimeout(
       `https://api.telegram.org/bot${botToken}/sendMessage`,
       {
@@ -1718,10 +1757,30 @@ async function sendTelegramBotMessage(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       },
-      6000
+      7000
     );
-    const data = (await resp.json()) as { ok?: boolean; result?: { message_id?: number } };
-    return { ok: Boolean(data.ok), messageId: data.result?.message_id };
+    return (await resp.json()) as {
+      ok?: boolean;
+      description?: string;
+      result?: { message_id?: number };
+    };
+  };
+  try {
+    let data = await attempt(true, replyMarkup);
+    if (!data.ok && data.description) {
+      const desc = data.description.toLowerCase();
+      if (replyMarkup && (desc.includes('button') || desc.includes('web_app') || desc.includes('url') || desc.includes('reply_markup'))) {
+        data = await attempt(true, stripWebAppMarkup(replyMarkup));
+      }
+      if (!data.ok && data.description && data.description.toLowerCase().includes('parse')) {
+        data = await attempt(false, stripWebAppMarkup(replyMarkup));
+      }
+    }
+    return {
+      ok: Boolean(data.ok),
+      messageId: data.result?.message_id,
+      description: data.description,
+    };
   } catch {
     return { ok: false };
   }
@@ -1733,33 +1792,95 @@ async function sendTelegramBotPhoto(
   dataUri: string,
   caption: string,
   replyMarkup?: Record<string, unknown>
-): Promise<{ ok: boolean; messageId?: number }> {
+): Promise<{ ok: boolean; messageId?: number; description?: string }> {
   if (!botToken || !chatId) return { ok: false };
   const m = dataUri.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
   if (!m) return { ok: false };
-  try {
-    const mime = m[1];
-    const bin = atob(m[2]);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const ext = mime.includes('png') ? 'png' : 'jpg';
+  const mime = m[1];
+  const bin = atob(m[2]);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const ext = mime.includes('png') ? 'png' : 'jpg';
+  const attempt = async (useHtml: boolean, markup?: Record<string, unknown>) => {
     const form = new FormData();
     form.append('chat_id', chatId.trim());
-    form.append('caption', caption);
-    form.append('parse_mode', 'HTML');
-    if (replyMarkup) form.append('reply_markup', JSON.stringify(replyMarkup));
+    if (caption) form.append('caption', caption);
+    if (useHtml && caption) form.append('parse_mode', 'HTML');
+    if (markup) form.append('reply_markup', JSON.stringify(markup));
     form.append('photo', new Blob([bytes], { type: mime }), `photo.${ext}`);
-
     const resp = await fetchWithTimeout(
       `https://api.telegram.org/bot${botToken}/sendPhoto`,
       { method: 'POST', body: form },
-      9000
+      10000
     );
-    const data = (await resp.json()) as { ok?: boolean; result?: { message_id?: number } };
-    return { ok: Boolean(data.ok), messageId: data.result?.message_id };
+    return (await resp.json()) as {
+      ok?: boolean;
+      description?: string;
+      result?: { message_id?: number };
+    };
+  };
+  try {
+    let data = await attempt(true, replyMarkup);
+    if (!data.ok && data.description) {
+      const desc = data.description.toLowerCase();
+      if (replyMarkup && (desc.includes('button') || desc.includes('web_app') || desc.includes('url') || desc.includes('reply_markup'))) {
+        data = await attempt(true, stripWebAppMarkup(replyMarkup));
+      }
+      if (!data.ok && data.description && data.description.toLowerCase().includes('parse')) {
+        data = await attempt(false, stripWebAppMarkup(replyMarkup));
+      }
+    }
+    return {
+      ok: Boolean(data.ok),
+      messageId: data.result?.message_id,
+      description: data.description,
+    };
   } catch {
     return { ok: false };
   }
+}
+
+async function ensureTelegramWebhook(
+  env: Env,
+  botToken: string,
+  publicOrigin: string,
+  force = false
+): Promise<boolean> {
+  if (!botToken || !isSafeTelegramWebAppUrl(publicOrigin)) return false;
+  const cleanOrigin = publicOrigin.trim().replace(/\/+$/, '');
+  const webhookUrl = `${cleanOrigin}/api/telegram/webhook`;
+  const tokenKey = botToken.slice(-12);
+  const cacheKey = `tg_webhook_url:${tokenKey}`;
+  if (!force) {
+    try {
+      const cached = await kvGet(env, cacheKey);
+      if (cached === webhookUrl) return true;
+    } catch {
+      // proceed to register
+    }
+  }
+  try {
+    const resp = await fetchWithTimeout(
+      `https://api.telegram.org/bot${botToken}/setWebhook`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: webhookUrl,
+          allowed_updates: ['message', 'callback_query'],
+        }),
+      },
+      5000
+    );
+    const data = (await resp.json()) as { ok?: boolean };
+    if (data.ok) {
+      await kvPut(env, cacheKey, webhookUrl, 86400);
+      return true;
+    }
+  } catch {
+    // non-fatal
+  }
+  return false;
 }
 
 async function answerTelegramCallback(botToken: string, callbackId: string, text: string): Promise<void> {
@@ -2236,27 +2357,42 @@ async function sendMemberCardToTelegram(
   const caption = buildMemberCardTelegramText(db, member, headlineHtml);
   const markup = getMemberCardTelegramInlineMarkup(publicOrigin);
   const qrPayload = buildMemberStampQrPayload(member.id, qrOriginOverride || publicOrigin);
-  const qrPng = generateQrPngDataUri(qrPayload, { scale: 7, margin: 3 });
+  let qrPng = '';
+  try {
+    qrPng = generateQrPngDataUri(qrPayload, { scale: 6, margin: 2 });
+  } catch {
+    qrPng = '';
+  }
 
-  if (qrPng && caption.length <= 1020) {
-    const photoRes = await sendTelegramBotPhoto(botToken, chatId, qrPng, caption, markup);
-    if (photoRes.ok) return photoRes;
+  if (qrPng) {
+    if (caption.length <= 1000) {
+      const photoRes = await sendTelegramBotPhoto(botToken, chatId, qrPng, caption, markup);
+      if (photoRes.ok) return photoRes;
+    } else {
+      const shortCaption = `<b>QR កូដសន្សំពិន្ទុ · #${escapeTgHtml(member.id)}</b>\n<i>${escapeTgHtml(member.name)}</i>`;
+      const photoRes = await sendTelegramBotPhoto(botToken, chatId, qrPng, shortCaption);
+      if (photoRes.ok) {
+        await sendTelegramBotMessage(botToken, chatId, caption, markup);
+        return photoRes;
+      }
+    }
   }
   return sendTelegramBotMessage(botToken, chatId, caption, markup);
 }
 
 function getMemberCardTelegramInlineMarkup(publicOrigin: string): Record<string, unknown> {
   const rows: Array<Array<Record<string, unknown>>> = [];
-  if (publicOrigin.startsWith('https://')) {
+  if (isSafeTelegramWebAppUrl(publicOrigin)) {
+    const cleanOrigin = publicOrigin.trim().replace(/\/+$/, '');
     rows.push([
       {
         text: 'បើកកាតសមាជិក (VIP Card)',
-        web_app: { url: `${publicOrigin}/?view=card` },
+        web_app: { url: `${cleanOrigin}/?view=card` },
       },
     ]);
     rows.push([
       { text: 'ពិនិត្យកាតថ្មី', callback_data: 'mbr_card' },
-      { text: 'កម្ម៉ង់ និងប្រើកាត', web_app: { url: `${publicOrigin}/` } },
+      { text: 'កម្ម៉ង់ និងប្រើកាត', web_app: { url: `${cleanOrigin}/` } },
     ]);
   } else {
     rows.push([{ text: 'ពិនិត្យកាតថ្មី (Refresh Card)', callback_data: 'mbr_card' }]);
@@ -2269,10 +2405,11 @@ function getMemberBotReplyKeyboard(
   publicOrigin: string
 ): Record<string, unknown> {
   const firstRow: Array<Record<string, unknown>> = [{ text: 'កាតសន្សំកែវរបស់ខ្ញុំ' }];
-  if (publicOrigin.startsWith('https://')) {
+  if (isSafeTelegramWebAppUrl(publicOrigin)) {
+    const cleanOrigin = publicOrigin.trim().replace(/\/+$/, '');
     firstRow.push({
       text: 'បើកកាតឌីជីថល (VIP)',
-      web_app: { url: `${publicOrigin}/?view=card` },
+      web_app: { url: `${cleanOrigin}/?view=card` },
     });
   }
   const keyboard: Array<Array<Record<string, unknown>>> = [firstRow];
@@ -2358,15 +2495,57 @@ async function handleSingleTelegramUpdate(
           ? sessionRef
           : safeJsonParse<TelegramLinkSession>(await kvGet(env, `tg:${targetId}`))
         : null;
+      const cbUserId = cb.from?.id ? String(cb.from.id) : '';
+      const cbDisplayName =
+        [sanitizeText(cb.from?.first_name, 40), sanitizeText(cb.from?.last_name, 40)]
+          .filter(Boolean)
+          .join(' ') || sanitizeText(cb.from?.username, 40) || 'អតិថិជន';
+
       if (!authSess || authSess.expiresAt < Date.now()) {
+        if (action === 'tgauth_ok' && cbUserId) {
+          const fallbackUp = upsertMember(db, {
+            name: cbDisplayName,
+            telegramId: cbUserId,
+            telegramUsername: cb.from?.username ? `@${cb.from.username}` : '',
+            telegramVerified: true,
+          });
+          await answerTelegramCallback(botToken, cb.id, '✅ បានផ្ញើកាតសមាជិក & QR របស់អ្នក!');
+          if (fallbackUp.ok) {
+            dirty = true;
+            await sendMemberCardToTelegram(
+              db,
+              botToken,
+              cbUserId,
+              fallbackUp.member,
+              publicOrigin,
+              `<b>កាតសមាជិក &amp; QR របស់អ្នក · ${escapeTgHtml(shopBrand)}</b>\n<i>(តំណភ្ជាប់វេបសាយចាស់ផុតកំណត់ ប៉ុន្តែកាតរបស់អ្នកត្រូវបានបើកដំណើរការរួចរាល់!)</i>`
+            );
+            await sendTelegramBotMessage(
+              botToken,
+              cbUserId,
+              `ចុចប៊ូតុង <b>«កាតសន្សំកែវរបស់ខ្ញុំ»</b> ឬវាយពាក្យ <code>/card</code> ដើម្បីមើលកាត &amp; QR បានគ្រប់ពេល។`,
+              getMemberBotReplyKeyboard(fallbackUp.member, publicOrigin)
+            );
+          }
+          return { dirty, sessionRef };
+        }
         await answerTelegramCallback(botToken, cb.id, 'តំណផ្ទៀងផ្ទាត់ផុតកំណត់ហើយ');
         return { dirty, sessionRef };
       }
-      if (!cb.from?.id || String(cb.from.id) !== String(authSess.startedByTelegramId || '')) {
+      if (!cbUserId || (authSess.startedByTelegramId && cbUserId !== String(authSess.startedByTelegramId))) {
         await answerTelegramCallback(botToken, cb.id, 'សំណើនេះមិនមែនសម្រាប់គណនីអ្នកទេ');
         return { dirty, sessionRef };
       }
-      const editChatId = String(cb.message?.chat?.id ?? authSess.startedChatId ?? cb.from.id);
+      if (!authSess.startedByTelegramId && cbUserId) {
+        authSess.startedByTelegramId = cbUserId;
+        authSess.startedChatId = String(cb.message?.chat?.id ?? cbUserId);
+        authSess.verifiedUser = {
+          id: cbUserId,
+          username: cb.from?.username || '',
+          firstName: cbDisplayName,
+        };
+      }
+      const editChatId = String(cb.message?.chat?.id ?? authSess.startedChatId ?? cbUserId);
       const editMsgId = Number(cb.message?.message_id ?? authSess.promptMessageId ?? 0);
 
       if (action === 'tgauth_no') {
@@ -2381,8 +2560,8 @@ async function handleSingleTelegramUpdate(
             botToken,
             editChatId,
             editMsgId,
-            `🛡️ <b>បានបដិសេធការចូលគណនី · ${shopBrand}</b>\n\n` +
-              `🔐 កូដវគ្គ៖ <code>${authSess.verifyCode}</code>\n` +
+            `🛡️ <b>បានបដិសេធការចូលគណនី · ${escapeTgHtml(shopBrand)}</b>\n\n` +
+              `🔐 កូដវគ្គ៖ <code>${escapeTgHtml(authSess.verifyCode)}</code>\n` +
               `❌ សំណើនេះត្រូវបានបិទខ្ទប់ដោយសុវត្ថិភាព។`
           );
         }
@@ -2397,10 +2576,41 @@ async function handleSingleTelegramUpdate(
             botToken,
             editChatId,
             editMsgId,
-            `✅ <b>បានអនុញ្ញាតការចូលគណនី · ${shopBrand}</b>\n\n` +
-              `🔐 កូដផ្ទៀងផ្ទាត់៖ <code>${authSess.verifyCode}</code>\n` +
-              `💻 ឧបករណ៍៖ <b>${authSess.deviceLabel || 'Web Browser'}</b>\n\n` +
+            `✅ <b>បានអនុញ្ញាតការចូលគណនី · ${escapeTgHtml(shopBrand)}</b>\n\n` +
+              `🔐 កូដផ្ទៀងផ្ទាត់៖ <code>${escapeTgHtml(authSess.verifyCode)}</code>\n` +
+              `💻 ឧបករណ៍៖ <b>${escapeTgHtml(authSess.deviceLabel || 'Web Browser')}</b>\n\n` +
               `📲 <i>សូមត្រឡប់ទៅគេហទំព័រវិញ គណនីរបស់អ្នកកំពុងដំណើរការស្វ័យប្រវត្តិ!</i>`
+          );
+        }
+        // Immediately register/fetch member and send their Member Card + Scannable QR Code in Telegram
+        const upRes = upsertMember(db, {
+          targetMemberId: authSess.memberId,
+          name: authSess.name || authSess.verifiedUser?.firstName || cbDisplayName,
+          telegramId: cbUserId,
+          telegramUsername: cb.from?.username ? `@${cb.from.username}` : '',
+          telegramVerified: true,
+        });
+        if (upRes.ok) {
+          dirty = true;
+          await sendMemberCardToTelegram(
+            db,
+            botToken,
+            cbUserId,
+            upRes.member,
+            publicOrigin,
+            `<b>កាតសមាជិក &amp; QR សន្សំកែវ · ${escapeTgHtml(shopBrand)}</b>\n<i>អនុញ្ញាតចូលគណនីជោគជ័យ!</i>`
+          );
+          await sendTelegramBotMessage(
+            botToken,
+            cbUserId,
+            `ចុចប៊ូតុង <b>«កាតសន្សំកែវរបស់ខ្ញុំ»</b> ឬវាយពាក្យ <code>/card</code> ដើម្បីពិនិត្យកាត &amp; QR សមាជិកបានគ្រប់ពេល។`,
+            getMemberBotReplyKeyboard(upRes.member, publicOrigin)
+          );
+        } else {
+          await sendTelegramBotMessage(
+            botToken,
+            cbUserId,
+            `⚠️ <b>មិនអាចបើកកាតសមាជិកបានទេ</b>\n${escapeTgHtml(upRes.error)}`
           );
         }
       }
@@ -2564,16 +2774,16 @@ async function handleSingleTelegramUpdate(
 
       if (targetSess.mode === 'contact') {
         const expectedLine = targetSess.expectedPhone
-          ? `\n📱 លេខត្រូវផ្ទៀងផ្ទាត់៖ <b>${targetSess.expectedPhone}</b>`
+          ? `\n📱 លេខត្រូវផ្ទៀងផ្ទាត់៖ <b>${escapeTgHtml(targetSess.expectedPhone)}</b>`
           : '';
         const sentPrompt = await sendTelegramBotMessage(
           botToken,
           String(from.id),
-          `🌿 <b>សូមស្វាគមន៍មកកាន់ ${shopBrand}!</b>\n` +
-            `<i>ផ្ទៀងផ្ទាត់លេខទូរស័ព្ទ & Telegram (Free ១០០%)</i>\n\n` +
-            `👋 សួស្តី <b>${fullFirstName}</b>!\n` +
-            `🔐 កូដលើអេក្រង់៖ <code>${targetSess.verifyCode}</code>\n` +
-            `💻 ឧបករណ៍៖ <b>${targetSess.deviceLabel || 'Web Browser'}</b>${expectedLine}\n\n` +
+          `🌿 <b>សូមស្វាគមន៍មកកាន់ ${escapeTgHtml(shopBrand)}!</b>\n` +
+            `<i>ផ្ទៀងផ្ទាត់លេខទូរស័ព្ទ &amp; Telegram (Free ១០០%)</i>\n\n` +
+            `👋 សួស្តី <b>${escapeTgHtml(fullFirstName)}</b>!\n` +
+            `🔐 កូដលើអេក្រង់៖ <code>${escapeTgHtml(targetSess.verifyCode)}</code>\n` +
+            `💻 ឧបករណ៍៖ <b>${escapeTgHtml(targetSess.deviceLabel || 'Web Browser')}</b>${expectedLine}\n\n` +
             `ដើម្បីផ្ទៀងផ្ទាត់លេខទូរស័ព្ទពិតប្រាកដ សូមចុចប៊ូតុង <b>«📱 ចែករំលែកលេខទូរស័ព្ទចុះឈ្មោះ (Free)»</b> ខាងក្រោម 👇`,
           {
             keyboard: [[{ text: '📱 ចែករំលែកលេខទូរស័ព្ទចុះឈ្មោះ (Free)', request_contact: true }]],
@@ -2587,12 +2797,12 @@ async function handleSingleTelegramUpdate(
         const sentPrompt = await sendTelegramBotMessage(
           botToken,
           String(from.id),
-          `🛡️ <b>សំណើចូលគណនី · ${shopBrand}</b>\n` +
+          `🛡️ <b>សំណើចូលគណនី · ${escapeTgHtml(shopBrand)}</b>\n` +
             `<i>Telegram Bot 2FA Verification</i>\n\n` +
-            `👤 គណនី៖ <b>${fullFirstName}</b>\n` +
-            `💻 ឧបករណ៍ស្នើសុំ៖ <b>${targetSess.deviceLabel || 'Web Browser'}</b>\n` +
-            `🔐 កូដផ្ទៀងផ្ទាត់លើអេក្រង់៖ <code>${targetSess.verifyCode}</code>\n\n` +
-            `⚠️ <i>សូមពិនិត្យថា កូដ <b>${targetSess.verifyCode}</b> ត្រូវគ្នានឹងអេក្រង់វេបសាយ មុននឹងចុច «✅ អនុញ្ញាត»៖</i>`,
+            `👤 គណនី៖ <b>${escapeTgHtml(fullFirstName)}</b>\n` +
+            `💻 ឧបករណ៍ស្នើសុំ៖ <b>${escapeTgHtml(targetSess.deviceLabel || 'Web Browser')}</b>\n` +
+            `🔐 កូដផ្ទៀងផ្ទាត់លើអេក្រង់៖ <code>${escapeTgHtml(targetSess.verifyCode)}</code>\n\n` +
+            `⚠️ <i>សូមពិនិត្យថា កូដ <b>${escapeTgHtml(targetSess.verifyCode)}</b> ត្រូវគ្នានឹងអេក្រង់វេបសាយ មុននឹងចុច «✅ អនុញ្ញាត»៖</i>`,
           {
             inline_keyboard: [
               [
@@ -2753,8 +2963,13 @@ async function processTelegramUpdates(
     );
     const updData = (await updRes.json()) as {
       ok?: boolean;
+      error_code?: number;
       result?: WorkerTelegramUpdateItem[];
     };
+
+    if (updRes.status === 409 || updData.error_code === 409) {
+      return sessionRef;
+    }
 
     if (!updData.ok || !Array.isArray(updData.result)) return sessionRef;
 
@@ -3263,6 +3478,17 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
     }
     const member = upsertRes.member;
     await saveDb(env, db);
+    const isRecentlyCreated = Date.now() - Number(member.createdAt || 0) < 10_000;
+    if (isRecentlyCreated && member.telegramId) {
+      await sendMemberCardToTelegram(
+        db,
+        botToken,
+        member.telegramId,
+        member,
+        workerPublicOrigin,
+        `<b>សូមស្វាគមន៍មកកាន់ ${escapeTgHtml(getShopBrandTitle(db))}</b>\n<i>កាតសមាជិក &amp; QR សន្សំកែវរបស់អ្នក</i>`
+      );
+    }
     const token = await signSessionToken(
       db.sessionSecret,
       member.id,
@@ -3295,6 +3521,7 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
     if (!botUsername) {
       return jsonResponse({ ok: false, error: 'មិនអាចទាញយក Bot Username បានទេ' }, 503);
     }
+    await ensureTelegramWebhook(env, botToken, workerPublicOrigin);
 
     const body = await readJsonBody(req);
     const mode = body.mode === 'contact' ? 'contact' : 'login';
@@ -4324,6 +4551,9 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
       smsWebhookApiKey: String(incoming.smsWebhookApiKey ?? db.secrets.smsWebhookApiKey).trim(),
     };
     await saveDb(env, db);
+    if (db.secrets.botToken && workerPublicOrigin) {
+      await ensureTelegramWebhook(env, db.secrets.botToken, workerPublicOrigin, true);
+    }
     return jsonResponse({ ok: true, secrets: db.secrets });
   }
 
@@ -4418,6 +4648,10 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
       }
     }
 
+    const webhookActive = candidateToken
+      ? await ensureTelegramWebhook(env, candidateToken, workerPublicOrigin, true)
+      : false;
+
     return jsonResponse({
       ok: true,
       botValid: Boolean(botUsername),
@@ -4425,6 +4659,7 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
       botFirstName,
       detectedChatId,
       detectedChatTitle,
+      webhookActive,
       gatewayConfigured: Boolean(candidateGateway),
     });
   }
