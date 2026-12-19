@@ -5038,17 +5038,59 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
       db.shopSettings = body.shopSettings as Record<string, unknown>;
     }
     await saveDb(env, db);
+    if (body.shopSettings && typeof body.shopSettings === 'object') {
+      const s = body.shopSettings as Record<string, unknown>;
+      await kvPut(
+        env,
+        'shop_meta_cache_v1',
+        JSON.stringify({
+          brandTitle: typeof s.brandTitle === 'string' ? s.brandTitle : '',
+          shopName: typeof s.shopName === 'string' ? s.shopName : '',
+        })
+      ).catch(() => {});
+    }
     return jsonResponse({ ok: true, storagePersistent: Boolean(env.CAFE_KV) });
   }
 
   if (path === '/api/orders' && method === 'GET') {
     const botToken = getEffectiveBotToken(env, db);
     if (botToken && url.searchParams.get('skipTg') !== '1' && Date.now() - lastOrdersTgPollAt >= 1200) {
-      lastOrdersTgPollAt = Date.now();
-      await processTelegramUpdates(env, db, botToken, undefined, undefined, workerPublicOrigin);
+      const webhookCached = env.CAFE_KV
+        ? await kvGet(env, `tg_webhook_url:${botToken.slice(-12)}`).catch(() => null)
+        : null;
+      if (!webhookCached) {
+        lastOrdersTgPollAt = Date.now();
+        await processTelegramUpdates(env, db, botToken, undefined, undefined, workerPublicOrigin);
+      }
     }
-    const sorted = [...db.orders].sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+    const includeSlips = url.searchParams.get('includeSlips') === '1';
+    const sorted = [...db.orders]
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+      .map((o) => {
+        const hasSlip =
+          typeof o.paymentSlipImg === 'string' && o.paymentSlipImg.startsWith('data:image/');
+        if (includeSlips || !hasSlip) {
+          return hasSlip ? { ...o, hasPaymentSlip: true } : o;
+        }
+        const rest = { ...o };
+        delete rest.paymentSlipImg;
+        return { ...rest, hasPaymentSlip: true };
+      });
     return jsonResponse({ ok: true, orders: sorted });
+  }
+
+  if (path.startsWith('/api/orders/') && path.endsWith('/slip') && method === 'GET') {
+    if (!(await requireAdmin(req, env, db))) {
+      return jsonResponse({ ok: false, error: 'ទាមទារការអនុញ្ញាតពីម្ចាស់ហាង' }, 401);
+    }
+    const orderId = decodeURIComponent(
+      path.slice('/api/orders/'.length, path.length - '/slip'.length)
+    ).trim();
+    const order = db.orders.find((o) => String(o.id) === orderId);
+    if (!order || typeof order.paymentSlipImg !== 'string' || !order.paymentSlipImg.startsWith('data:image/')) {
+      return jsonResponse({ ok: false, error: 'រកមិនឃើញរូប Slip ទេ' }, 404);
+    }
+    return jsonResponse({ ok: true, paymentSlipImg: order.paymentSlipImg });
   }
 
   if (path === '/api/orders' && method === 'POST') {
@@ -6078,8 +6120,15 @@ export default {
     const contentType = assetRes.headers.get('content-type') || '';
     if (request.method === 'GET' && contentType.includes('text/html')) {
       try {
-        const [rawHtml, db] = await Promise.all([assetRes.text(), loadDb(env)]);
-        const transformed = injectShopMetaHtml(rawHtml, db, request.url);
+        const [rawHtml, cachedMetaRaw] = await Promise.all([
+          assetRes.text(),
+          env.CAFE_KV ? kvGet(env, 'shop_meta_cache_v1').catch(() => null) : Promise.resolve(null),
+        ]);
+        const cachedMeta = safeJsonParse<{ brandTitle?: string; shopName?: string }>(cachedMetaRaw);
+        const metaDb = cachedMeta
+          ? ({ shopSettings: cachedMeta } as PersistedDatabase)
+          : await loadDb(env);
+        const transformed = injectShopMetaHtml(rawHtml, metaDb, request.url);
         const headers = new Headers(assetRes.headers);
         headers.set('Content-Type', 'text/html; charset=utf-8');
         headers.set('Cache-Control', 'no-store, no-cache, must-revalidate');

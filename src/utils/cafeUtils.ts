@@ -484,6 +484,9 @@ export function normalizeOrders(raw: unknown): Order[] {
           typeof o.paymentPaidAmount === 'number' ? o.paymentPaidAmount : undefined,
         paymentCurrency: o.paymentCurrency === 'KHR' || o.paymentCurrency === 'USD' ? o.paymentCurrency : undefined,
         paymentSlipImg: typeof o.paymentSlipImg === 'string' ? o.paymentSlipImg : undefined,
+        hasPaymentSlip: Boolean(
+          o.hasPaymentSlip || (typeof o.paymentSlipImg === 'string' && o.paymentSlipImg.startsWith('data:image/'))
+        ),
         subtotal: Number(o.subtotal) || 0,
         promoDisc: Number(o.promoDisc) || 0,
         ...(Number(o.loyaltyPointsUsed) > 0 ? { loyaltyPointsUsed: Math.round(Number(o.loyaltyPointsUsed)) } : {}),

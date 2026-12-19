@@ -100,6 +100,7 @@ export interface Order {
   paymentCurrency?: 'USD' | 'KHR';
   paymentMd5?: string;
   paymentSlipImg?: string;
+  hasPaymentSlip?: boolean;
   paymentProofToken?: string;
   subtotal: number;
   promoDisc: number;

@@ -473,6 +473,38 @@ export function AdminDashboard({
   const [confirmClearMenu, setConfirmClearMenu] = useState(false);
   const [decodingKhqr, setDecodingKhqr] = useState(false);
   const [previewSlipUrl, setPreviewSlipUrl] = useState<string | null>(null);
+  const [loadedOrderSlips, setLoadedOrderSlips] = useState<Record<string, string>>({});
+  const [loadingSlipOrderId, setLoadingSlipOrderId] = useState<string | null>(null);
+
+  const handleOpenOrderSlip = async (order: Order) => {
+    const cached = order.paymentSlipImg || loadedOrderSlips[order.id];
+    if (cached) {
+      setPreviewSlipUrl(cached);
+      return;
+    }
+    if (!adminToken) return;
+    setLoadingSlipOrderId(order.id);
+    try {
+      const resp = await fetchWithTimeout(
+        `/api/orders/${encodeURIComponent(order.id)}/slip`,
+        { headers: { Authorization: `Bearer ${adminToken}` } },
+        8000
+      );
+      if (resp.status === 401) {
+        onRequireReauth();
+        return;
+      }
+      const data = (await resp.json()) as { ok?: boolean; paymentSlipImg?: string };
+      if (data?.ok && data.paymentSlipImg) {
+        setLoadedOrderSlips((prev) => ({ ...prev, [order.id]: data.paymentSlipImg! }));
+        setPreviewSlipUrl(data.paymentSlipImg);
+      }
+    } catch {
+      onToast(isEn ? 'Could not load slip image.' : 'មិនអាចទាញយករូប Slip បានទេ');
+    } finally {
+      setLoadingSlipOrderId(null);
+    }
+  };
   const [pendingKhqrSessions, setPendingKhqrSessions] = useState<PendingKhqrSession[]>([]);
   const [decidingSessionId, setDecidingSessionId] = useState<string | null>(null);
   const [reportRange, setReportRange] = useState<'today' | '7d' | '30d' | 'all'>('today');
@@ -2429,7 +2461,7 @@ export function AdminDashboard({
           </div>
 
           {/* Payment slip / reference bar */}
-          {(o.paymentRef || o.paymentSlipImg || (Boolean(o.unpaidAlertCount) && !o.paymentVerified)) && (
+          {(o.paymentRef || o.paymentSlipImg || o.hasPaymentSlip || (Boolean(o.unpaidAlertCount) && !o.paymentVerified)) && (
             <div className="flex flex-wrap items-center gap-2 text-xs">
               {o.paymentRef && (
                 <span className="font-mono-num text-slate-600">
@@ -2442,13 +2474,18 @@ export function AdminDashboard({
                   <span>{isEn ? `Alerted ${o.unpaidAlertCount}x` : `ហៅ ${o.unpaidAlertCount} ដង`}</span>
                 </span>
               )}
-              {o.paymentSlipImg && (
+              {(o.paymentSlipImg || o.hasPaymentSlip) && (
                 <button
                   type="button"
-                  onClick={() => setPreviewSlipUrl(o.paymentSlipImg || null)}
-                  className="inline-flex items-center gap-1.5 font-bold text-[#0D4A3E] bg-[#E8F2EF] hover:bg-[#d5ebe4] px-3 py-1.5 rounded-lg transition-colors min-h-[38px]"
+                  disabled={loadingSlipOrderId === o.id}
+                  onClick={() => void handleOpenOrderSlip(o)}
+                  className="inline-flex items-center gap-1.5 font-bold text-[#0D4A3E] bg-[#E8F2EF] hover:bg-[#d5ebe4] disabled:opacity-60 px-3 py-1.5 rounded-lg transition-colors min-h-[38px]"
                 >
-                  <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                  {loadingSlipOrderId === o.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                  )}
                   <span>{isEn ? 'View Slip' : 'មើល Slip'}</span>
                 </button>
               )}
@@ -6853,7 +6890,7 @@ export function AdminDashboard({
                     </div>
 
                     {/* Customer Bank Slip Screenshot if attached */}
-                    {o.paymentSlipImg && (
+                    {(o.paymentSlipImg || o.hasPaymentSlip) && (
                       <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-2">
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-bold text-[#0D4A3E] flex items-center gap-1.5">
@@ -6864,18 +6901,29 @@ export function AdminDashboard({
                           </span>
                           <button
                             type="button"
-                            onClick={() => setPreviewSlipUrl(o.paymentSlipImg || null)}
-                            className="text-[11px] font-bold text-sky-700 underline"
+                            disabled={loadingSlipOrderId === o.id}
+                            onClick={() => void handleOpenOrderSlip(o)}
+                            className="text-[11px] font-bold text-sky-700 underline disabled:opacity-60"
                           >
-                            {isEn ? 'Zoom' : 'ពង្រីក'}
+                            {o.paymentSlipImg || loadedOrderSlips[o.id]
+                              ? isEn
+                                ? 'Zoom'
+                                : 'ពង្រីក'
+                              : loadingSlipOrderId === o.id
+                                ? '...'
+                                : isEn
+                                  ? 'Load Slip'
+                                  : 'បើកមើល Slip'}
                           </button>
                         </div>
-                        <img
-                          src={o.paymentSlipImg}
-                          alt="Customer bank slip"
-                          onClick={() => setPreviewSlipUrl(o.paymentSlipImg || null)}
-                          className="w-full max-h-64 object-contain rounded-xl border border-slate-200 bg-white cursor-zoom-in"
-                        />
+                        {(o.paymentSlipImg || loadedOrderSlips[o.id]) && (
+                          <img
+                            src={o.paymentSlipImg || loadedOrderSlips[o.id]}
+                            alt="Customer bank slip"
+                            onClick={() => void handleOpenOrderSlip(o)}
+                            className="w-full max-h-64 object-contain rounded-xl border border-slate-200 bg-white cursor-zoom-in"
+                          />
+                        )}
                       </div>
                     )}
 
@@ -6927,7 +6975,7 @@ export function AdminDashboard({
                             <Send className="w-3.5 h-3.5" />
                           )}
                           <span>
-                            {o.paymentSlipImg
+                            {o.paymentSlipImg || o.hasPaymentSlip
                               ? isEn
                                 ? 'Send Receipt & Slip to Telegram Bot'
                                 : 'ផ្ញើវិក្កយបត្រ & រូប Slip ទៅ Telegram ហាង'

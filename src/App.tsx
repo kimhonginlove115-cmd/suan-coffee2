@@ -1116,12 +1116,19 @@ export default function App() {
     ) {
       return;
     }
-    const timer = setInterval(() => {
+    const handleImmediateRefresh = () => {
       if (document.visibilityState !== 'hidden') {
         fetchOrdersFromSources();
       }
-    }, 3500);
-    return () => clearInterval(timer);
+    };
+    const timer = setInterval(handleImmediateRefresh, 1500);
+    window.addEventListener('focus', handleImmediateRefresh);
+    document.addEventListener('visibilitychange', handleImmediateRefresh);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', handleImmediateRefresh);
+      document.removeEventListener('visibilitychange', handleImmediateRefresh);
+    };
   }, [
     isAdminUnlocked,
     liveTrackOrderId,

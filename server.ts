@@ -4600,16 +4600,31 @@ app.put('/api/shop', (req, res) => {
   return res.json({ ok: true, storagePersistent: true });
 });
 
-app.get('/api/orders', async (req, res) => {
-  const botToken = getEffectiveBotToken();
-  if (botToken && req.query.skipTg !== '1' && Date.now() - lastOrdersTgPollAt >= 1200) {
-    lastOrdersTgPollAt = Date.now();
-    await processTelegramUpdates(botToken);
-  }
-  const list = Array.from(serverOrders.values()).sort(
-    (a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)
-  );
+app.get('/api/orders', (req, res) => {
+  const includeSlips = req.query.includeSlips === '1';
+  const list = Array.from(serverOrders.values())
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+    .map((o) => {
+      const hasSlip =
+        typeof o.paymentSlipImg === 'string' && o.paymentSlipImg.startsWith('data:image/');
+      if (includeSlips || !hasSlip) {
+        return hasSlip ? { ...o, hasPaymentSlip: true } : o;
+      }
+      const rest = { ...o };
+      delete rest.paymentSlipImg;
+      return { ...rest, hasPaymentSlip: true };
+    });
   return res.json({ ok: true, orders: list });
+});
+
+app.get('/api/orders/:id/slip', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  const orderId = String(req.params.id || '').trim();
+  const order = serverOrders.get(orderId);
+  if (!order || typeof order.paymentSlipImg !== 'string' || !order.paymentSlipImg.startsWith('data:image/')) {
+    return res.status(404).json({ ok: false, error: 'រកមិនឃើញរូប Slip ទេ' });
+  }
+  return res.json({ ok: true, paymentSlipImg: order.paymentSlipImg });
 });
 
 app.post('/api/orders', async (req, res) => {
