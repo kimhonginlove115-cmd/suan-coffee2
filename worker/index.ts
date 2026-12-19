@@ -2,7 +2,7 @@
 // Uses 100% Web Standards (crypto.subtle, fetch, KVNamespace) — zero Node.js built-ins required.
 
 import { md5Hex } from '../src/utils/md5';
-import { generateQrPngDataUri } from '../src/utils/serverQrPng';
+import { generateQrPngBytes } from '../src/utils/serverQrPng';
 
 interface KVNamespaceLike {
   get(key: string): Promise<string | null>;
@@ -12,6 +12,10 @@ interface KVNamespaceLike {
 
 interface AssetsBindingLike {
   fetch(request: Request): Promise<Response>;
+}
+
+interface ExecutionContextLike {
+  waitUntil(promise: Promise<unknown>): void;
 }
 
 export interface Env {
@@ -1786,28 +1790,25 @@ async function sendTelegramBotMessage(
   }
 }
 
-async function sendTelegramBotPhoto(
+async function sendTelegramBotPhotoBytes(
   botToken: string,
   chatId: string,
-  dataUri: string,
+  bytes: Uint8Array,
+  mime: string,
+  ext: string,
   caption: string,
   replyMarkup?: Record<string, unknown>
 ): Promise<{ ok: boolean; messageId?: number; description?: string }> {
-  if (!botToken || !chatId) return { ok: false };
-  const m = dataUri.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
-  if (!m) return { ok: false };
-  const mime = m[1];
-  const bin = atob(m[2]);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  const ext = mime.includes('png') ? 'png' : 'jpg';
+  if (!botToken || !chatId || bytes.length === 0) return { ok: false };
   const attempt = async (useHtml: boolean, markup?: Record<string, unknown>) => {
     const form = new FormData();
     form.append('chat_id', chatId.trim());
     if (caption) form.append('caption', caption);
     if (useHtml && caption) form.append('parse_mode', 'HTML');
     if (markup) form.append('reply_markup', JSON.stringify(markup));
-    form.append('photo', new Blob([bytes], { type: mime }), `photo.${ext}`);
+    const safeBytes = new Uint8Array(bytes.byteLength);
+    safeBytes.set(bytes);
+    form.append('photo', new Blob([safeBytes], { type: mime }), `photo.${ext}`);
     const resp = await fetchWithTimeout(
       `https://api.telegram.org/bot${botToken}/sendPhoto`,
       { method: 'POST', body: form },
@@ -1838,6 +1839,76 @@ async function sendTelegramBotPhoto(
   } catch {
     return { ok: false };
   }
+}
+
+async function sendTelegramBotPhotoUrl(
+  botToken: string,
+  chatId: string,
+  photoUrl: string,
+  caption: string,
+  replyMarkup?: Record<string, unknown>
+): Promise<{ ok: boolean; messageId?: number; description?: string }> {
+  if (!botToken || !chatId || !photoUrl) return { ok: false };
+  const attempt = async (useHtml: boolean, markup?: Record<string, unknown>) => {
+    const body: Record<string, unknown> = {
+      chat_id: chatId.trim(),
+      photo: photoUrl,
+      ...(caption ? { caption } : {}),
+      ...(useHtml && caption ? { parse_mode: 'HTML' } : {}),
+      ...(markup ? { reply_markup: markup } : {}),
+    };
+    const resp = await fetchWithTimeout(
+      `https://api.telegram.org/bot${botToken}/sendPhoto`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      10000
+    );
+    return (await resp.json()) as {
+      ok?: boolean;
+      description?: string;
+      result?: { message_id?: number };
+    };
+  };
+  try {
+    let data = await attempt(true, replyMarkup);
+    if (!data.ok && data.description) {
+      const desc = data.description.toLowerCase();
+      if (replyMarkup && (desc.includes('button') || desc.includes('web_app') || desc.includes('url') || desc.includes('reply_markup'))) {
+        data = await attempt(true, stripWebAppMarkup(replyMarkup));
+      }
+      if (!data.ok && data.description && data.description.toLowerCase().includes('parse')) {
+        data = await attempt(false, stripWebAppMarkup(replyMarkup));
+      }
+    }
+    return {
+      ok: Boolean(data.ok),
+      messageId: data.result?.message_id,
+      description: data.description,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+async function sendTelegramBotPhoto(
+  botToken: string,
+  chatId: string,
+  dataUri: string,
+  caption: string,
+  replyMarkup?: Record<string, unknown>
+): Promise<{ ok: boolean; messageId?: number; description?: string }> {
+  if (!botToken || !chatId) return { ok: false };
+  const m = dataUri.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (!m) return { ok: false };
+  const mime = m[1];
+  const bin = atob(m[2]);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const ext = mime.includes('png') ? 'png' : 'jpg';
+  return sendTelegramBotPhotoBytes(botToken, chatId, bytes, mime, ext, caption, replyMarkup);
 }
 
 function isWebhookCapableOrigin(origin: string): boolean {
@@ -2443,6 +2514,38 @@ function buildMemberStampQrPayload(memberId: string, origin: string): string {
   return `SUAN_MEMBER:${memberId}`;
 }
 
+const recentMemberCardSentMap = new Map<string, number>();
+
+async function wasMemberCardSentRecently(env: Env, chatId: string): Promise<boolean> {
+  const key = String(chatId || '').trim();
+  if (!key) return false;
+  const memAt = recentMemberCardSentMap.get(key) || 0;
+  if (Date.now() - memAt < 20_000) return true;
+  if (env.CAFE_KV) {
+    const kvVal = await kvGet(env, `tg_card_sent:${key}`);
+    if (kvVal) {
+      recentMemberCardSentMap.set(key, Date.now());
+      return true;
+    }
+  }
+  return false;
+}
+
+async function markMemberCardSentRecently(env: Env, chatId: string): Promise<void> {
+  const key = String(chatId || '').trim();
+  if (!key) return;
+  recentMemberCardSentMap.set(key, Date.now());
+  if (recentMemberCardSentMap.size > 500) {
+    const cutoff = Date.now() - 30_000;
+    for (const [k, ts] of recentMemberCardSentMap.entries()) {
+      if (ts < cutoff) recentMemberCardSentMap.delete(k);
+    }
+  }
+  if (env.CAFE_KV) {
+    await kvPut(env, `tg_card_sent:${key}`, '1', 60);
+  }
+}
+
 async function sendMemberCardToTelegram(
   db: PersistedDatabase,
   botToken: string,
@@ -2451,31 +2554,65 @@ async function sendMemberCardToTelegram(
   publicOrigin: string,
   headlineHtml?: string,
   qrOriginOverride?: string
-): Promise<{ ok: boolean; messageId?: number }> {
+): Promise<{ ok: boolean; messageId?: number; qrSent?: boolean; description?: string }> {
   const caption = buildMemberCardTelegramText(db, member, headlineHtml);
   const markup = getMemberCardTelegramInlineMarkup(publicOrigin);
   const qrPayload = buildMemberStampQrPayload(member.id, qrOriginOverride || publicOrigin);
-  let qrPng = '';
+  const shortPlainCaption = `QR កូដសន្សំពិន្ទុ · #${String(member.id || '')}\n${String(member.name || 'Member')}`;
+  let qrBytes: Uint8Array = new Uint8Array(0);
   try {
-    qrPng = generateQrPngDataUri(qrPayload, { scale: 6, margin: 2 });
+    qrBytes = generateQrPngBytes(qrPayload, { scale: 8, margin: 2 });
   } catch {
-    qrPng = '';
+    qrBytes = new Uint8Array(0);
   }
 
-  if (qrPng) {
-    if (caption.length <= 1000) {
-      const photoRes = await sendTelegramBotPhoto(botToken, chatId, qrPng, caption, markup);
-      if (photoRes.ok) return photoRes;
-    } else {
-      const shortCaption = `<b>QR កូដសន្សំពិន្ទុ · #${escapeTgHtml(member.id)}</b>\n<i>${escapeTgHtml(member.name)}</i>`;
-      const photoRes = await sendTelegramBotPhoto(botToken, chatId, qrPng, shortCaption);
-      if (photoRes.ok) {
-        await sendTelegramBotMessage(botToken, chatId, caption, markup);
-        return photoRes;
-      }
+  let lastDesc: string | undefined;
+  if (qrBytes.length > 0) {
+    if (caption.length <= 980) {
+      const photoRes = await sendTelegramBotPhotoBytes(
+        botToken,
+        chatId,
+        qrBytes,
+        'image/png',
+        'png',
+        caption,
+        markup
+      );
+      if (photoRes.ok) return { ...photoRes, qrSent: true };
+      lastDesc = photoRes.description;
     }
+    // Retry with bare QR + short plain caption so markup/caption/HTML issues never drop the QR image
+    const barePhotoRes = await sendTelegramBotPhotoBytes(
+      botToken,
+      chatId,
+      qrBytes,
+      'image/png',
+      'png',
+      shortPlainCaption
+    );
+    if (barePhotoRes.ok) {
+      await sendTelegramBotMessage(botToken, chatId, caption, markup);
+      return { ...barePhotoRes, qrSent: true };
+    }
+    lastDesc = barePhotoRes.description || lastDesc;
   }
-  return sendTelegramBotMessage(botToken, chatId, caption, markup);
+
+  // Fallback: ask Telegram directly to fetch a crisp QR PNG URL if local PNG generation/upload failed
+  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=400x400&margin=12&color=0d4a3e&bgcolor=ffffff&data=${encodeURIComponent(qrPayload)}`;
+  const urlPhotoRes = await sendTelegramBotPhotoUrl(
+    botToken,
+    chatId,
+    qrUrl,
+    shortPlainCaption
+  );
+  if (urlPhotoRes.ok) {
+    await sendTelegramBotMessage(botToken, chatId, caption, markup);
+    return { ...urlPhotoRes, qrSent: true };
+  }
+  lastDesc = urlPhotoRes.description || lastDesc;
+
+  const textRes = await sendTelegramBotMessage(botToken, chatId, caption, markup);
+  return { ...textRes, qrSent: false, description: textRes.description || lastDesc };
 }
 
 function getMemberCardTelegramInlineMarkup(publicOrigin: string): Record<string, unknown> {
@@ -2613,6 +2750,7 @@ async function handleSingleTelegramUpdate(
           await answerTelegramCallback(botToken, cb.id, '✅ បានផ្ញើកាតសមាជិក & QR របស់អ្នក!');
           if (fallbackUp.ok) {
             dirty = true;
+            await markMemberCardSentRecently(env, cbUserId);
             await sendMemberCardToTelegram(
               db,
               botToken,
@@ -2703,6 +2841,7 @@ async function handleSingleTelegramUpdate(
         });
         if (upRes.ok) {
           dirty = true;
+          await markMemberCardSentRecently(env, cbUserId);
           await sendMemberCardToTelegram(
             db,
             botToken,
@@ -2984,6 +3123,7 @@ async function handleSingleTelegramUpdate(
       if (upsertRes.ok) {
         const registered = upsertRes.member;
         dirty = true;
+        await markMemberCardSentRecently(env, String(from.id));
         await sendMemberCardToTelegram(
           db,
           botToken,
@@ -3038,7 +3178,7 @@ async function handleSingleTelegramUpdate(
         await sendTelegramBotMessage(
           botToken,
           String(from.id),
-          `⚠️ <b>លេខទូរស័ព្ទមិនត្រូវគ្នា</b>\n\n${matchedCand.error}`,
+          `⚠️ <b>លេខទូរស័ព្ទមិនត្រូវគ្នា</b>\n\n${escapeTgHtml(matchedCand.error)}`,
           { remove_keyboard: true }
         );
       } else {
@@ -3060,12 +3200,13 @@ async function handleSingleTelegramUpdate(
           await sendTelegramBotMessage(
             botToken,
             String(from.id),
-            `⚠️ <b>មិនអាចភ្ជាប់លេខទូរស័ព្ទ ${verifiedPhone} បានទេ</b>\n\n${upsertRes.error}`,
+            `⚠️ <b>មិនអាចភ្ជាប់លេខទូរស័ព្ទ ${escapeTgHtml(verifiedPhone)} បានទេ</b>\n\n${escapeTgHtml(upsertRes.error)}`,
             { remove_keyboard: true }
           );
         } else {
           const member = upsertRes.member;
           dirty = true;
+          await markMemberCardSentRecently(env, String(from.id));
           await sendMemberCardToTelegram(
             db,
             botToken,
@@ -3183,7 +3324,17 @@ async function readJsonBody(req: Request): Promise<Record<string, unknown>> {
   }
 }
 
-async function handleApiRequest(req: Request, env: Env): Promise<Response> {
+async function handleApiRequest(
+  req: Request,
+  env: Env,
+  ctx?: ExecutionContextLike
+): Promise<Response> {
+  const runBg = (p: Promise<unknown>) => {
+    const safe = p.catch(() => {});
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(safe);
+    }
+  };
   const url = new URL(req.url);
   const path = url.pathname;
   const method = req.method.toUpperCase();
@@ -3637,15 +3788,28 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
     }
     const member = upsertRes.member;
     await saveDb(env, db);
-    const isRecentlyCreated = Date.now() - Number(member.createdAt || 0) < 10_000;
+    const isRecentlyCreated = Date.now() - Number(member.createdAt || 0) < 30_000;
     if (isRecentlyCreated && member.telegramId) {
-      await sendMemberCardToTelegram(
-        db,
-        botToken,
-        member.telegramId,
-        member,
-        workerPublicOrigin,
-        `<b>សូមស្វាគមន៍មកកាន់ ${escapeTgHtml(getShopBrandTitle(db))}</b>\n<i>កាតសមាជិក &amp; QR សន្សំកែវរបស់អ្នក</i>`
+      const tgChatId = String(member.telegramId);
+      runBg(
+        (async () => {
+          if (await wasMemberCardSentRecently(env, tgChatId)) return;
+          await markMemberCardSentRecently(env, tgChatId);
+          await sendMemberCardToTelegram(
+            db,
+            botToken,
+            tgChatId,
+            member,
+            workerPublicOrigin,
+            `<b>សូមស្វាគមន៍មកកាន់ ${escapeTgHtml(getShopBrandTitle(db))}</b>\n<i>កាតសមាជិក &amp; QR សន្សំកែវរបស់អ្នក</i>`
+          );
+          await sendTelegramBotMessage(
+            botToken,
+            tgChatId,
+            `ចុចប៊ូតុង <b>«កាតសន្សំកែវរបស់ខ្ញុំ»</b> ឬវាយពាក្យ <code>/card</code> ដើម្បីពិនិត្យកាត &amp; QR សមាជិកបានគ្រប់ពេល។`,
+            getMemberBotReplyKeyboard(member, workerPublicOrigin)
+          );
+        })()
       );
     }
     const token = await signSessionToken(
@@ -3779,6 +3943,30 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
       }
       const member = upsertRes.member;
       await saveDb(env, db);
+      const botTokenCard = getEffectiveBotToken(env, db);
+      if (botTokenCard && member.telegramId) {
+        const tgChatId = String(member.telegramId);
+        runBg(
+          (async () => {
+            if (await wasMemberCardSentRecently(env, tgChatId)) return;
+            await markMemberCardSentRecently(env, tgChatId);
+            await sendMemberCardToTelegram(
+              db,
+              botTokenCard,
+              tgChatId,
+              member,
+              workerPublicOrigin,
+              `<b>កាតសមាជិក &amp; QR សន្សំកែវ · ${escapeTgHtml(getShopBrandTitle(db))}</b>\n<i>ចុះឈ្មោះ / ចូលគណនីជោគជ័យ!</i>`
+            );
+            await sendTelegramBotMessage(
+              botTokenCard,
+              tgChatId,
+              `ចុចប៊ូតុង <b>«កាតសន្សំកែវរបស់ខ្ញុំ»</b> ឬវាយពាក្យ <code>/card</code> ដើម្បីពិនិត្យកាត &amp; QR សមាជិកបានគ្រប់ពេល។`,
+              getMemberBotReplyKeyboard(member, workerPublicOrigin)
+            );
+          })()
+        );
+      }
       const token = await signSessionToken(
         db.sessionSecret,
         member.id,
@@ -4419,6 +4607,30 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
       }
       const member = upsertRes.member;
       await saveDb(env, db);
+      const isRecentlyCreated = Date.now() - Number(member.createdAt || 0) < 30_000;
+      if (isRecentlyCreated && member.telegramId) {
+        const tgChatId = String(member.telegramId);
+        runBg(
+          (async () => {
+            if (await wasMemberCardSentRecently(env, tgChatId)) return;
+            await markMemberCardSentRecently(env, tgChatId);
+            await sendMemberCardToTelegram(
+              db,
+              botToken,
+              tgChatId,
+              member,
+              workerPublicOrigin,
+              `<b>សូមស្វាគមន៍មកកាន់ ${escapeTgHtml(getShopBrandTitle(db))}</b>\n<i>កាតសមាជិក &amp; QR សន្សំកែវរបស់អ្នក</i>`
+            );
+            await sendTelegramBotMessage(
+              botToken,
+              tgChatId,
+              `ចុចប៊ូតុង <b>«កាតសន្សំកែវរបស់ខ្ញុំ»</b> ឬវាយពាក្យ <code>/card</code> ដើម្បីពិនិត្យកាត &amp; QR សមាជិកបានគ្រប់ពេល។`,
+              getMemberBotReplyKeyboard(member, workerPublicOrigin)
+            );
+          })()
+        );
+      }
       const token = await signSessionToken(
         db.sessionSecret,
         member.id,
@@ -5353,14 +5565,16 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
           .filter(Boolean)
           .join(' · ');
         const headline = `<b>បច្ចុប្បន្នភាពកាតសមាជិក (${cupDeltaLine})</b>\nលេខកម្ម៉ង់៖ <code>${escapeTgHtml(order.id)}</code>`;
-        await sendMemberCardToTelegram(
-          db,
-          botTokenOrderNotify,
-          String(cupUpdatedMember.telegramId),
-          cupUpdatedMember,
-          workerPublicOrigin,
-          headline
-        ).catch(() => {});
+        runBg(
+          sendMemberCardToTelegram(
+            db,
+            botTokenOrderNotify,
+            String(cupUpdatedMember.telegramId),
+            cupUpdatedMember,
+            workerPublicOrigin,
+            headline
+          )
+        );
       }
 
       if (items.length > 0 && Array.isArray(db.menuItems)) {
@@ -5399,7 +5613,7 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
 
     if (isNew && botToken && chatId) {
       if (env.CAFE_KV && isWebhookCapableOrigin(workerPublicOrigin)) {
-        void ensureTelegramWebhook(env, botToken, workerPublicOrigin);
+        runBg(ensureTelegramWebhook(env, botToken, workerPublicOrigin));
       }
       const msg = buildOrderTelegramMessageText(db, order);
       const markup = getOrderTelegramKeyboard(
@@ -5422,7 +5636,7 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
         ]
           .filter(Boolean)
           .join('\n');
-        await sendTelegramBotPhoto(botToken, chatId, order.paymentSlipImg, slipCaption);
+        runBg(sendTelegramBotPhoto(botToken, chatId, order.paymentSlipImg, slipCaption));
       }
     } else if (!isNew && existingOrder && existingOrder.status !== order.status && botToken && order.tgMessageId) {
       const footer =
@@ -5433,7 +5647,7 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
             : order.status === 'Completed'
               ? '✔️ <b>ស្ថានភាព៖ បានបញ្ចប់រួចរាល់ (Website Admin)</b>'
               : undefined;
-      await editTelegramOrderMessage(env, botToken, db, order, footer);
+      runBg(editTelegramOrderMessage(env, botToken, db, order, footer));
     }
 
     if (
@@ -5445,12 +5659,14 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
       order.paymentVerified &&
       order.tgMessageId
     ) {
-      await editTelegramOrderMessage(
-        env,
-        botToken,
-        db,
-        order,
-        '💵 <b>ស្ថានភាព៖ ទទួលប្រាក់រួចរាល់ (Website Admin)</b>'
+      runBg(
+        editTelegramOrderMessage(
+          env,
+          botToken,
+          db,
+          order,
+          '💵 <b>ស្ថានភាព៖ ទទួលប្រាក់រួចរាល់ (Website Admin)</b>'
+        )
       );
     }
 
@@ -5477,7 +5693,7 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
         `🔊 <i>បានបន្លឺសំលេងហៅនៅហាង &amp; បញ្ជូនសារដាស់តឿនទៅភ្ញៀវរួចរាល់!</i>`,
       ].join('\n');
       if (shopTargetChat) {
-        await sendTelegramBotMessage(botToken, shopTargetChat, alertText);
+        runBg(sendTelegramBotMessage(botToken, shopTargetChat, alertText));
       }
       const normPhone = typeof cust.phone === 'string' && cust.phone.trim() ? normalizePhone(cust.phone) : '';
       const linkedMember = db.members.find(
@@ -5491,7 +5707,7 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
           `ការកម្ម៉ង់លេខ <code>${escapeTgHtml(order.id)}</code> (${locTxt}) នៅ <b>${escapeTgHtml(shopBrand)}</b> មិនទាន់បានទូទាត់ប្រាក់ <b>$${Number(order.grandTotal || 0).toFixed(2)}</b> នៅឡើយទេ។`,
           `💳 សូមមេត្តាអញ្ជើញទូទាត់ប្រាក់នៅតុគិតលុយ ឬតាម KHQR ហាង។ សូមអរគុណ!`,
         ].join('\n\n');
-        await sendTelegramBotMessage(botToken, String(linkedMember.telegramId), custAlert);
+        runBg(sendTelegramBotMessage(botToken, String(linkedMember.telegramId), custAlert));
       }
     }
 
@@ -6107,11 +6323,11 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContextLike): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/api/')) {
       try {
-        return await handleApiRequest(request, env);
+        return await handleApiRequest(request, env, ctx);
       } catch {
         return jsonResponse({ ok: false, error: 'ប្រព័ន្ធមានបញ្ហាបណ្តោះអាសន្ន សូមព្យាយាមម្តងទៀត' }, 500);
       }

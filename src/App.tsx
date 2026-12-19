@@ -328,6 +328,9 @@ export default function App() {
   const lastShopSigRef = useRef('');
   const prevOrderStatusesRef = useRef<Map<string, OrderStatus>>(new Map());
   const prevUnpaidAlertAtRef = useRef<Map<string, number>>(new Map());
+  const pendingOrderUpdatesRef = useRef<
+    Map<string, { patch: Partial<Order>; expiresAt: number }>
+  >(new Map());
   const ordersInitializedRef = useRef(false);
   const myOrderIdsRef = useRef<string[]>(myOrderIds);
   const currentMemberRef = useRef<Member | null>(currentMember);
@@ -646,10 +649,31 @@ export default function App() {
 
   const applyFetchedOrders = useCallback(
     (incoming: Order[]) => {
+      const pendingMap = pendingOrderUpdatesRef.current;
+      const nowMs = Date.now();
+      for (const [oid, entry] of pendingMap.entries()) {
+        if (entry.expiresAt < nowMs) pendingMap.delete(oid);
+      }
       const uniqueMap = new Map<string, Order>();
       for (const ord of incoming) {
         if (!ord?.id) continue;
-        uniqueMap.set(ord.id, ord);
+        const pending = pendingMap.get(ord.id);
+        if (pending && pending.expiresAt >= nowMs) {
+          const matchesServer =
+            (pending.patch.status === undefined || ord.status === pending.patch.status) &&
+            (pending.patch.paymentVerified === undefined ||
+              Boolean(ord.paymentVerified) === Boolean(pending.patch.paymentVerified)) &&
+            (pending.patch.unpaidAlertAt === undefined ||
+              (ord.unpaidAlertAt ?? 0) >= pending.patch.unpaidAlertAt);
+          if (matchesServer) {
+            pendingMap.delete(ord.id);
+            uniqueMap.set(ord.id, ord);
+          } else {
+            uniqueMap.set(ord.id, { ...ord, ...pending.patch });
+          }
+        } else {
+          uniqueMap.set(ord.id, ord);
+        }
       }
       const sorted = Array.from(uniqueMap.values()).sort((a, b2) => (b2.createdAt || 0) - (a.createdAt || 0));
       const sig = sorted
@@ -789,6 +813,19 @@ export default function App() {
     if (isFetchingOrdersRef.current || clearingOrdersRef.current) return;
     isFetchingOrdersRef.current = true;
     try {
+      try {
+        const r = await fetchWithTimeout('/api/orders', {}, 6000);
+        if (r.ok) {
+          const data = (await r.json()) as { ok?: boolean; orders?: Order[] };
+          if (data.ok && Array.isArray(data.orders)) {
+            applyFetchedOrders(normalizeOrders(data.orders));
+            return;
+          }
+        }
+      } catch {
+        // fallback to Firebase if server is unreachable
+      }
+
       const b = getFirebaseBase(shopSettings.firebaseUrl);
       if (b) {
         try {
@@ -798,24 +835,11 @@ export default function App() {
             if (d && typeof d === 'object') {
               const list = normalizeOrders(Object.values(d));
               applyFetchedOrders(list);
-              return;
             }
           }
         } catch {
-          // fallback to server
+          // ignore network hiccup
         }
-      }
-
-      try {
-        const r = await fetchWithTimeout('/api/orders', {}, 8000);
-        if (r.ok) {
-          const data = (await r.json()) as { ok?: boolean; orders?: Order[] };
-          if (data.ok && Array.isArray(data.orders)) {
-            applyFetchedOrders(normalizeOrders(data.orders));
-          }
-        }
-      } catch {
-        // ignore network hiccup
       }
     } finally {
       isFetchingOrdersRef.current = false;
@@ -1710,26 +1734,35 @@ export default function App() {
 
   const handleUpdateOrderStatus = (orderId: string, status: OrderStatus) => {
     unlockAudio();
+    const target = orders.find((o) => o.id === orderId);
+    if (!target) return;
     prevOrderStatusesRef.current.set(orderId, status);
-    setOrders((prev) =>
-      prev.map((o) => {
-        if (o.id !== orderId) return o;
-        const updated: Order = {
-          ...o,
-          status,
-          confirmedAt: o.confirmedAt || (status !== 'Pending' ? Date.now() : undefined),
-          confirmedBy: status !== 'Pending' ? 'website' : o.confirmedBy,
-        };
-        syncOrderEverywhere(updated, { asAdmin: true });
-        return updated;
-      })
-    );
+    const patch: Partial<Order> = {
+      status,
+      ...(status !== 'Pending' ? { confirmedBy: 'website' as const } : {}),
+    };
+    pendingOrderUpdatesRef.current.set(orderId, {
+      patch,
+      expiresAt: Date.now() + 8000,
+    });
+    const updated: Order = {
+      ...target,
+      status,
+      confirmedAt: target.confirmedAt || (status !== 'Pending' ? Date.now() : undefined),
+      confirmedBy: status !== 'Pending' ? 'website' : target.confirmedBy,
+    };
+    setOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
+    void syncOrderEverywhere(updated, { asAdmin: true });
   };
 
   const handleMarkOrderPaid = async (orderId: string) => {
     unlockAudio();
     const target = orders.find((o) => o.id === orderId);
     if (!target) return;
+    pendingOrderUpdatesRef.current.set(orderId, {
+      patch: { paymentVerified: true, paymentVerifiedBy: 'web_admin' },
+      expiresAt: Date.now() + 8000,
+    });
     const updated: Order = {
       ...target,
       paymentVerified: true,
@@ -1738,29 +1771,34 @@ export default function App() {
       paymentCurrency: 'USD',
     };
     setOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
-    await syncOrderEverywhere(updated, { asAdmin: true });
     showToast(
       isEn
         ? `✓ Marked ${orderId} as Paid!`
         : `✓ បានបញ្ជាក់ថាទទួលលុយពី ${orderId} រួចរាល់!`
     );
+    void syncOrderEverywhere(updated, { asAdmin: true });
   };
 
   const handleSendUnpaidVoiceAlert = async (order: Order) => {
     const alertAt = Date.now();
+    const nextCount = (order.unpaidAlertCount || 0) + 1;
     prevUnpaidAlertAtRef.current.set(order.id, alertAt);
+    pendingOrderUpdatesRef.current.set(order.id, {
+      patch: { unpaidAlertAt: alertAt, unpaidAlertCount: nextCount },
+      expiresAt: Date.now() + 8000,
+    });
     const updated: Order = {
       ...order,
       unpaidAlertAt: alertAt,
-      unpaidAlertCount: (order.unpaidAlertCount || 0) + 1,
+      unpaidAlertCount: nextCount,
     };
     setOrders((prev) => prev.map((o) => (o.id === order.id ? updated : o)));
-    await syncOrderEverywhere(updated, { asAdmin: true });
     showToast(
       isEn
         ? `🔔 Sent payment reminder alert for ${order.id}!`
         : `🔔 បានផ្ញើសាររំលឹក & ដាស់តឿនភ្ញៀវ (${order.id}) ភ្លេចគិតលុយ!`
     );
+    void syncOrderEverywhere(updated, { asAdmin: true });
   };
 
   useEffect(() => {

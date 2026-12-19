@@ -82,6 +82,77 @@ function buildStoredZlibStream(raw: Uint8Array): Uint8Array {
   return out;
 }
 
+export function generateQrPngBytes(
+  text: string,
+  options?: {
+    scale?: number;
+    margin?: number;
+    fgRgb?: [number, number, number];
+    bgRgb?: [number, number, number];
+  }
+): Uint8Array {
+  const cleanText = String(text || '').trim();
+  if (!cleanText) return new Uint8Array(0);
+
+  const qr = QRCode.create(cleanText, { errorCorrectionLevel: 'M' });
+  const modSize = qr.modules.size;
+  const margin = options?.margin ?? 3;
+  const scale = options?.scale ?? 8;
+  const fg = options?.fgRgb ?? [13, 74, 62];
+  const bg = options?.bgRgb ?? [255, 255, 255];
+
+  const width = (modSize + margin * 2) * scale;
+  const height = width;
+  // 1-bit indexed PNG: 8 pixels per byte, ~20x smaller than 24-bit RGB
+  const rowBytes = Math.ceil(width / 8);
+  const stride = 1 + rowBytes;
+  const raw = new Uint8Array(height * stride);
+
+  for (let py = 0; py < height; py++) {
+    const rowStart = py * stride;
+    raw[rowStart] = 0; // PNG filter type 0 (None)
+    const modY = Math.floor(py / scale) - margin;
+    const yInRange = modY >= 0 && modY < modSize;
+    if (!yInRange) continue; // background index 0 already zero-filled
+    for (let px = 0; px < width; px++) {
+      const modX = Math.floor(px / scale) - margin;
+      if (modX >= 0 && modX < modSize && qr.modules.get(modY, modX)) {
+        raw[rowStart + 1 + (px >>> 3)] |= 1 << (7 - (px & 7));
+      }
+    }
+  }
+
+  const ihdrData = new Uint8Array(13);
+  writeUint32BE(ihdrData, 0, width);
+  writeUint32BE(ihdrData, 4, height);
+  ihdrData[8] = 1; // bit depth (1-bit)
+  ihdrData[9] = 3; // indexed-color palette
+  ihdrData[10] = 0; // compression
+  ihdrData[11] = 0; // filter
+  ihdrData[12] = 0; // interlace
+
+  const plteData = new Uint8Array([bg[0], bg[1], bg[2], fg[0], fg[1], fg[2]]);
+  const ihdr = makePngChunk('IHDR', ihdrData);
+  const plte = makePngChunk('PLTE', plteData);
+  const idat = makePngChunk('IDAT', buildStoredZlibStream(raw));
+  const iend = makePngChunk('IEND', new Uint8Array(0));
+
+  const png = new Uint8Array(
+    PNG_SIGNATURE.length + ihdr.length + plte.length + idat.length + iend.length
+  );
+  let p = 0;
+  png.set(PNG_SIGNATURE, p);
+  p += PNG_SIGNATURE.length;
+  png.set(ihdr, p);
+  p += ihdr.length;
+  png.set(plte, p);
+  p += plte.length;
+  png.set(idat, p);
+  p += idat.length;
+  png.set(iend, p);
+  return png;
+}
+
 export function generateQrPngDataUri(
   text: string,
   options?: {
@@ -91,60 +162,8 @@ export function generateQrPngDataUri(
     bgRgb?: [number, number, number];
   }
 ): string {
-  const cleanText = String(text || '').trim();
-  if (!cleanText) return '';
-
-  const qr = QRCode.create(cleanText, { errorCorrectionLevel: 'M' });
-  const modSize = qr.modules.size;
-  const margin = options?.margin ?? 3;
-  const scale = options?.scale ?? 7;
-  const fg = options?.fgRgb ?? [13, 74, 62];
-  const bg = options?.bgRgb ?? [255, 255, 255];
-
-  const width = (modSize + margin * 2) * scale;
-  const height = width;
-  const stride = 1 + width * 3;
-  const raw = new Uint8Array(height * stride);
-
-  for (let py = 0; py < height; py++) {
-    const rowStart = py * stride;
-    raw[rowStart] = 0; // PNG filter type 0 (None)
-    const modY = Math.floor(py / scale) - margin;
-    const yInRange = modY >= 0 && modY < modSize;
-    for (let px = 0; px < width; px++) {
-      const modX = Math.floor(px / scale) - margin;
-      const isDark = yInRange && modX >= 0 && modX < modSize && Boolean(qr.modules.get(modY, modX));
-      const color = isDark ? fg : bg;
-      const idx = rowStart + 1 + px * 3;
-      raw[idx] = color[0];
-      raw[idx + 1] = color[1];
-      raw[idx + 2] = color[2];
-    }
-  }
-
-  const ihdrData = new Uint8Array(13);
-  writeUint32BE(ihdrData, 0, width);
-  writeUint32BE(ihdrData, 4, height);
-  ihdrData[8] = 8; // bit depth
-  ihdrData[9] = 2; // RGB color type
-  ihdrData[10] = 0; // compression
-  ihdrData[11] = 0; // filter
-  ihdrData[12] = 0; // interlace
-
-  const ihdr = makePngChunk('IHDR', ihdrData);
-  const idat = makePngChunk('IDAT', buildStoredZlibStream(raw));
-  const iend = makePngChunk('IEND', new Uint8Array(0));
-
-  const png = new Uint8Array(PNG_SIGNATURE.length + ihdr.length + idat.length + iend.length);
-  let p = 0;
-  png.set(PNG_SIGNATURE, p);
-  p += PNG_SIGNATURE.length;
-  png.set(ihdr, p);
-  p += ihdr.length;
-  png.set(idat, p);
-  p += idat.length;
-  png.set(iend, p);
-
+  const png = generateQrPngBytes(text, options);
+  if (png.length === 0) return '';
   let bin = '';
   const CHUNK = 0x8000;
   for (let i = 0; i < png.length; i += CHUNK) {
