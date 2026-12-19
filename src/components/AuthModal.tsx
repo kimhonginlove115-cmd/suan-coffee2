@@ -13,7 +13,6 @@ import {
   LogOut,
   MapPin,
   MessageSquare,
-  Phone,
   QrCode,
   RefreshCw,
   RotateCcw,
@@ -113,22 +112,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 }) => {
   const isEn = lang === 'en';
 
-  // Primary auth method tabs: Quick Phone (always works) vs Telegram / SMS OTP (optional)
-  const [authTab, setAuthTab] = useState<'quick' | 'telegram'>('quick');
   const [caps, setCaps] = useState<AuthCapabilities | null>(null);
   const [capsLoading, setCapsLoading] = useState(false);
-
-  // Quick phone + PIN sign-in state
-  const [quickPhone, setQuickPhone] = useState('');
-  const [quickName, setQuickName] = useState('');
-  const [quickTg, setQuickTg] = useState('');
-  const [quickPin, setQuickPin] = useState('');
-  const [showOptionalExtras, setShowOptionalExtras] = useState(false);
-  const [pinRequiredName, setPinRequiredName] = useState<string | null>(null);
-  const [channelVerifyPrompt, setChannelVerifyPrompt] = useState<string | null>(null);
-  const [quickBusy, setQuickBusy] = useState(false);
-  const quickPinInputRef = useRef<HTMLInputElement | null>(null);
-  const quickNameInputRef = useRef<HTMLInputElement | null>(null);
 
   // Telegram Bot 2FA & Contact Verification State
   const [tgMode, setTgMode] = useState<'login' | 'contact'>('login');
@@ -222,11 +207,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     return () => clearTimeout(t);
   }, [otpCooldown]);
 
-  // Reset transient error & auto-init guard when modal closes or tab/mode changes
+  // Reset transient error when modal closes or Telegram mode changes
   useEffect(() => {
     setAuthError('');
-    setChannelVerifyPrompt(null);
-  }, [authTab, tgMode]);
+  }, [tgMode]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -264,21 +248,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     return () => clearTimeout(t);
   }, [isOpen, tgWaiting, tgRemainingSec]);
 
-  // Focus PIN input automatically when server requests PIN
-  useEffect(() => {
-    if (pinRequiredName && quickPinInputRef.current) {
-      quickPinInputRef.current.focus();
-    }
-  }, [pinRequiredName]);
-
   // Prefill phone from checkout phone-protection challenge
   useEffect(() => {
     if (isOpen && prefillPhone && !currentMember) {
-      setAuthTab('quick');
-      setQuickPhone(prefillPhone);
       setTgExpectedPhone(prefillPhone);
       setOtpPhone(prefillPhone);
-      setTimeout(() => quickPinInputRef.current?.focus(), 60);
     }
   }, [isOpen, prefillPhone, currentMember]);
 
@@ -366,9 +340,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     };
   }, [isOpen, tgWaiting, tgNonce, tgPollSecret, pollTelegramNonce]);
 
-  // Official Telegram Login Widget (Optional Fallback inside Telegram tab)
+  // Official Telegram Login Widget (Optional Fallback)
   useEffect(() => {
-    if (!isOpen || currentMember || authTab !== 'telegram' || !showFallbackWidget || !caps?.telegramWidgetReady) {
+    if (!isOpen || currentMember || !showFallbackWidget || !caps?.telegramWidgetReady) {
       return;
     }
     const container = tgWidgetContainerRef.current;
@@ -419,7 +393,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       container.innerHTML = '';
       delete w.onEmeraldTelegramAuth;
     };
-  }, [isOpen, currentMember, authTab, showFallbackWidget, caps, tgBotUsername, isEn, onAuthenticated, onToast]);
+  }, [isOpen, currentMember, showFallbackWidget, caps, tgBotUsername, isEn, onAuthenticated, onToast]);
 
   const myOrders = useMemo(() => {
     if (!currentMember) return [];
@@ -467,84 +441,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     [myOrders]
   );
 
-  // Secure Phone + PIN Sign-In / Registration
-  const handleQuickLogin = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    setAuthError('');
-    setChannelVerifyPrompt(null);
-    const phoneDigits = quickPhone.replace(/\D/g, '');
-    if (phoneDigits.length < 8) {
-      setAuthError(
-        isEn
-          ? 'Please enter a valid phone number (e.g. 012 345 678).'
-          : 'សូមបញ្ចូលលេខទូរស័ព្ទឲ្យបានត្រឹមត្រូវ (យ៉ាងតិច ៨ ខ្ទង់)'
-      );
-      return;
-    }
-
-    const cleanPin = quickPin.trim();
-    if (!cleanPin || !/^\d{4,8}$/.test(cleanPin)) {
-      setAuthError(
-        isEn
-          ? 'Please enter a 4–8 digit Security PIN to protect your account.'
-          : 'សូមបញ្ចូលកូដ PIN ការពារ (លេខ ៤–៨ ខ្ទង់) ដើម្បីការពារការបន្លំគណនី'
-      );
-      quickPinInputRef.current?.focus();
-      return;
-    }
-
-    setQuickBusy(true);
-    try {
-      const res = await fetchWithTimeout(
-        '/api/auth/quick-login',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            phone: quickPhone.trim(),
-            name: quickName.trim(),
-            telegramUsername: quickTg.trim(),
-            pin: cleanPin,
-          }),
-        },
-        9000
-      );
-      const data = await res.json();
-      if (data?.ok && data.member) {
-        setPinRequiredName(null);
-        setChannelVerifyPrompt(null);
-        setQuickPin('');
-        onAuthenticated(data.member, data.token || null);
-        onToast(
-          isEn
-            ? data.isNew
-              ? `Account created! Welcome ${data.member.name}`
-              : `Welcome back, ${data.member.name}`
-            : data.isNew
-            ? `បង្កើតគណនីការពារដោយ PIN ជោគជ័យ! សូមស្វាគមន៍ ${data.member.name}`
-            : `សូមស្វាគមន៍ការត្រឡប់មកវិញ, ${data.member.name}`
-        );
-      } else {
-        if (data?.requiresChannelVerification) {
-          setChannelVerifyPrompt(data.memberName || (isEn ? 'Member' : 'អតិថិជន'));
-        }
-        if (data?.requiresPin) {
-          setPinRequiredName(data.memberName || (isEn ? 'Member' : 'អតិថិជន'));
-        }
-        if (data?.isNewAccountAttempt && !quickName.trim()) {
-          quickNameInputRef.current?.focus();
-        }
-        setAuthError(
-          data?.error || (isEn ? 'Could not sign in right now.' : 'មិនអាចចូលគណនីបានទេ សូមព្យាយាមម្តងទៀត')
-        );
-      }
-    } catch {
-      setAuthError(isEn ? 'Network error while signing in.' : 'មានបញ្ហាអ៊ីនធឺណិត សូមព្យាយាមម្តងទៀត');
-    } finally {
-      setQuickBusy(false);
-    }
-  };
-
   // Start Telegram Bot 2FA Login or Free Contact Verify (+ generate scannable QR code)
   const handleStartTelegramLink = useCallback(
     async (mode: 'login' | 'contact', expectedPhoneOverride?: string) => {
@@ -574,7 +470,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             },
             body: JSON.stringify({
               mode,
-              name: quickName.trim() || otpName.trim() || currentMember?.name || '',
+              name: otpName.trim() || currentMember?.name || '',
               ...(expectedPhone ? { expectedPhone } : {}),
             }),
           },
@@ -585,8 +481,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           setAuthError(
             data?.error ||
               (isEn
-                ? 'Telegram verification is not enabled yet. Please use Quick Phone Login.'
-                : 'Telegram មិនទាន់បានបើកដំណើរការទេ! សូមប្រើលេខទូរស័ព្ទចូលរហ័សវិញ។')
+                ? 'Telegram verification is not enabled yet.'
+                : 'Telegram Bot មិនទាន់បានបើកដំណើរការទេ។')
           );
           return;
         }
@@ -617,15 +513,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setTgLinkBusy(false);
       }
     },
-    [authToken, currentMember?.name, isEn, otpName, quickName, tgExpectedPhone]
+    [authToken, currentMember?.name, isEn, otpName, tgExpectedPhone]
   );
 
-  // Auto-generate secure QR & Telegram link smoothly when user opens the Telegram tab
+  // Auto-generate secure QR & Telegram link smoothly when signed-out user opens modal
   useEffect(() => {
     if (
       isOpen &&
       !currentMember &&
-      authTab === 'telegram' &&
       caps?.telegramBotReady &&
       !tgDeepLink &&
       !tgLinkBusy &&
@@ -638,7 +533,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   }, [
     isOpen,
     currentMember,
-    authTab,
     caps?.telegramBotReady,
     tgDeepLink,
     tgLinkBusy,
@@ -915,8 +809,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   ? 'My Member Account'
                   : 'គណនីសមាជិករបស់ខ្ញុំ'
                 : isEn
-                ? 'Sign In or Create Account'
-                : 'ចូល ឬ បង្កើតគណនី'}
+                ? 'Sign In with Telegram'
+                : 'ចូលគណនីតាម Telegram'}
             </h3>
             <p className="text-xs text-slate-500 mt-0.5 truncate">
               {currentMember
@@ -924,8 +818,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   ? 'Auto-fill checkout · Track orders · Member card'
                   : 'បំពេញឈ្មោះអូតូ · តាមដានការកម្ម៉ង់ · កាតសមាជិក'
                 : isEn
-                ? 'Save order history and collect reward cups'
-                : 'រក្សាទុកប្រវត្តិកម្ម៉ង់ និងសន្សំពិន្ទុ'}
+                ? 'Connect your Telegram to save orders and cup points'
+                : 'ភ្ជាប់ Telegram ដើម្បីរក្សាទុកប្រវត្តិកម្ម៉ង់ និងកាតសន្សំពិន្ទុ'}
             </p>
           </div>
           <button
@@ -942,204 +836,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         <div className="bg-white overflow-y-auto">
           {!currentMember ? (
             /* ==================== SIGNED OUT VIEW ==================== */
-            <div>
-              {/* Method Switcher */}
-              <div className="px-4 sm:px-5 pt-4">
-                <div className="grid grid-cols-2 gap-1 bg-slate-100 p-1 rounded-2xl">
-                  <button
-                    type="button"
-                    onClick={() => setAuthTab('quick')}
-                    className={`min-h-[42px] px-2 py-2 text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 rounded-xl transition whitespace-nowrap ${
-                      authTab === 'quick'
-                        ? 'bg-white text-[#0D4A3E] shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <Phone className="w-4 h-4 shrink-0" />
-                    <span>{isEn ? 'Phone & PIN' : 'ទូរស័ព្ទ និង PIN'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAuthTab('telegram')}
-                    className={`min-h-[42px] px-2 py-2 text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 rounded-xl transition whitespace-nowrap ${
-                      authTab === 'telegram'
-                        ? 'bg-white text-[#0D4A3E] shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <Send className="w-4 h-4 shrink-0" />
-                    <span>{isEn ? 'Telegram / OTP' : 'Telegram / កូដ OTP'}</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="p-4 sm:p-5 space-y-4">
-
-              {authTab === 'quick' && (
-                <form
-                  onSubmit={handleQuickLogin}
-                  className="bg-slate-50/80 rounded-2xl p-4 sm:p-5 border border-slate-200/90 space-y-3.5"
-                >
-                  <div className="space-y-1">
-                    <h4 className="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
-                      <ShieldCheck className="w-4 h-4 text-[#0D4A3E]" />
-                      {isEn ? 'Protected Phone + PIN Sign-In' : 'ចូលគណនី ឬចុះឈ្មោះ (ការពារដោយ PIN)'}
-                    </h4>
-                    <p className="text-xs text-slate-500">
-                      {isEn
-                        ? 'Your 4–8 digit Security PIN protects your phone number and loyalty card.'
-                        : 'កូដ PIN ផ្ទាល់ខ្លួនជួយការពារកុំឲ្យអ្នកដទៃប្រើលេខទូរស័ព្ទ ឬកាតរបស់អ្នក។'}
-                    </p>
-                  </div>
-
-                  {channelVerifyPrompt && (
-                    <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-xs text-amber-900 space-y-2">
-                      <p className="font-bold">
-                        {isEn
-                          ? `Account "${channelVerifyPrompt}" is already protected via Telegram / OTP.`
-                          : `គណនី "${channelVerifyPrompt}" ត្រូវបានផ្ទៀងផ្ទាត់តាម Telegram / OTP រួចហើយ!`}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setAuthTab('telegram')}
-                        className="min-h-[38px] px-3 py-1.5 bg-[#0088cc] text-white font-bold rounded-lg text-xs inline-flex items-center gap-1.5 hover:bg-[#0073ad] transition"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>{isEn ? 'Sign In with Telegram / OTP' : 'ទៅចូលតាម Telegram / OTP'}</span>
-                      </button>
-                    </div>
-                  )}
-
-                  {pinRequiredName && (
-                    <div className="bg-[#E8F2EF] border border-[#0D4A3E]/25 rounded-xl p-3 text-xs text-slate-900 space-y-1">
-                      <p className="font-bold text-[#0D4A3E]">
-                        {isEn
-                          ? `Welcome back, ${pinRequiredName}!`
-                          : `សូមស្វាគមន៍ ${pinRequiredName}!`}
-                      </p>
-                      <p className="text-slate-600">
-                        {isEn
-                          ? 'Please enter your Security PIN to unlock this account.'
-                          : 'សូមបញ្ចូលកូដ PIN របស់អ្នកដើម្បីបញ្ជាក់ភាពជាម្ចាស់គណនី។'}
-                      </p>
-                    </div>
-                  )}
-
-                  <div className="space-y-3">
-                    <div>
-                      <label className="text-xs font-bold text-slate-700 block mb-1">
-                        {isEn ? 'Phone Number *' : 'លេខទូរស័ព្ទ *'}
-                      </label>
-                      <input
-                        type="tel"
-                        inputMode="tel"
-                        autoComplete="tel"
-                        value={quickPhone}
-                        onChange={(e) => {
-                          setQuickPhone(e.target.value);
-                          if (pinRequiredName) setPinRequiredName(null);
-                          if (channelVerifyPrompt) setChannelVerifyPrompt(null);
-                        }}
-                        placeholder="012 345 678"
-                        className="w-full min-h-[44px] px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-mono-num focus:outline-none focus:border-[#0D4A3E] transition"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="text-xs font-bold text-slate-700 block mb-1">
-                        {isEn ? 'Security PIN (4–8 digits) *' : 'កូដ PIN ការពារគណនី (លេខ ៤–៨ ខ្ទង់) *'}
-                      </label>
-                      <input
-                        ref={quickPinInputRef}
-                        type="password"
-                        inputMode="numeric"
-                        maxLength={8}
-                        value={quickPin}
-                        onChange={(e) => setQuickPin(e.target.value.replace(/\D/g, ''))}
-                        placeholder={isEn ? 'e.g. 4829' : 'ឧ. 4829'}
-                        className="w-full min-h-[44px] px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-mono-num tracking-widest focus:outline-none focus:border-[#0D4A3E] transition"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="text-xs font-bold text-slate-700 block mb-1">
-                        {isEn ? 'Your Name' : 'ឈ្មោះរបស់អ្នក'}{' '}
-                        <span className="font-normal text-slate-400">
-                          {isEn ? '(required for new accounts)' : '(បំពេញសម្រាប់បង្កើតគណនីថ្មី)'}
-                        </span>
-                      </label>
-                      <input
-                        ref={quickNameInputRef}
-                        type="text"
-                        autoComplete="name"
-                        value={quickName}
-                        onChange={(e) => setQuickName(e.target.value)}
-                        placeholder={isEn ? 'e.g. Sok Dara' : 'ឧ. សុខ តារា'}
-                        className="w-full min-h-[44px] px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-[#0D4A3E] transition"
-                      />
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowOptionalExtras((v) => !v)}
-                      className="text-xs font-bold text-[#0D4A3E] hover:underline flex items-center gap-1.5 py-0.5"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>
-                        {showOptionalExtras
-                          ? isEn
-                            ? 'Hide Telegram @username'
-                            : 'លាក់ Telegram @username'
-                          : isEn
-                          ? 'Add optional Telegram @username'
-                          : 'បន្ថែម Telegram @username (ជម្រើស)'}
-                      </span>
-                    </button>
-
-                    {showOptionalExtras && (
-                      <div className="pt-2 border-t border-slate-200">
-                        <label className="text-xs font-bold text-slate-700 block mb-1">
-                          Telegram @username{' '}
-                          <span className="font-normal text-slate-400">
-                            {isEn ? '(optional for delivery contact)' : '(សម្រាប់ទាក់ទងពេលដឹក)'}
-                          </span>
-                        </label>
-                        <input
-                          type="text"
-                          value={quickTg}
-                          onChange={(e) => setQuickTg(e.target.value)}
-                          placeholder="@username"
-                          className="w-full min-h-[44px] px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-[#0D4A3E] transition"
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {authError && (
-                    <div className="bg-red-50 border border-red-200 text-red-700 text-xs font-medium px-3.5 py-2.5 rounded-xl">
-                      {authError}
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={quickBusy}
-                    className="w-full min-h-[46px] py-2.5 bg-[#0D4A3E] text-white font-bold rounded-xl text-sm flex items-center justify-center gap-2 hover:bg-[#09362D] active:scale-[0.99] transition disabled:opacity-60"
-                  >
-                    {quickBusy ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <ShieldCheck className="w-4 h-4" />
-                    )}
-                    <span>
-                      {isEn ? 'Sign In / Create Account' : 'ចូលគណនី / បង្កើតគណនី'}
-                    </span>
-                  </button>
-                </form>
-              )}
-
-              {authTab === 'telegram' && (
-                <div className="space-y-3.5">
+            <div className="p-4 sm:p-5 space-y-4">
+              <div className="space-y-3.5">
                   {capsLoading ? (
                     <div className="bg-slate-50 rounded-2xl p-6 border border-slate-200 flex items-center justify-center gap-2 text-xs text-slate-500">
                       <Loader2 className="w-4 h-4 animate-spin text-[#0D4A3E]" />
@@ -1152,20 +850,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       </div>
                       <h4 className="font-bold text-sm text-slate-900 text-center">
                         {isEn
-                          ? 'Telegram Phone Verification Not Configured Yet'
-                          : 'សេវាផ្ទៀងផ្ទាត់លេខតាម Telegram មិនទាន់បានភ្ជាប់នៅឡើយទេ'}
+                          ? 'Telegram Bot Not Connected Yet'
+                          : 'Telegram Bot មិនទាន់បានភ្ជាប់នៅឡើយទេ'}
                       </h4>
                       <p className="text-xs text-slate-500 leading-relaxed text-center">
                         {isEn
-                          ? 'Shop owner: Open Owner Dashboard → Settings → Section 4 and add your free @BotFather Bot Token.'
+                          ? 'Shop owner: Open Owner Dashboard → Settings → Section 4 and add your @BotFather Bot Token.'
                           : 'ម្ចាស់ហាងត្រូវចូល «គ្រប់គ្រងហាង → ការកំណត់ → ផ្នែកទី ៤» រួចបញ្ចូល Bot Token ពី @BotFather។'}
                       </p>
                       <button
                         type="button"
-                        onClick={() => setAuthTab('quick')}
-                        className="w-full min-h-[44px] py-2.5 bg-[#0D4A3E] text-white font-bold rounded-xl text-xs hover:bg-[#09362D] transition"
+                        onClick={onClose}
+                        className="w-full min-h-[44px] py-2.5 bg-white border border-slate-200 text-slate-700 font-bold rounded-xl text-xs hover:bg-slate-100 transition"
                       >
-                        {isEn ? 'Sign In with Phone + PIN Instead' : 'ទៅចូលគណនីតាមលេខទូរស័ព្ទ + PIN'}
+                        {isEn ? 'Close' : 'បិទ'}
                       </button>
                     </div>
                   ) : (
@@ -1512,7 +1210,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     </>
                   )}
                 </div>
-              )}
 
               {/* Support Phone Footer inside Signed-Out View */}
               {(shopSettings.phoneHotline || shopSettings.tgUsername) && (
@@ -1528,7 +1225,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     .join(' · ')}
                 </p>
               )}
-              </div>
             </div>
           ) : (
             /* ==================== SIGNED IN VIEW ==================== */
