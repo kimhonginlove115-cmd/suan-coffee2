@@ -1894,6 +1894,7 @@ async function healTelegramWebhookIfBroken(
       result?: {
         url?: string;
         last_error_message?: string;
+        last_error_date?: number;
         pending_update_count?: number;
       };
     };
@@ -1910,16 +1911,20 @@ async function healTelegramWebhookIfBroken(
       webhookUrl.includes('127.0.0.1') ||
       webhookUrl.includes('.local');
     const isDifferentOrigin = Boolean(cleanOrigin && !webhookUrl.startsWith(cleanOrigin));
-    const hasError = Boolean(info.last_error_message);
-    const hasStuckPending = Number(info.pending_update_count || 0) > 0;
+    const pendingCount = Number(info.pending_update_count || 0);
+    const errAgeSec = info.last_error_date
+      ? Math.floor(Date.now() / 1000) - Number(info.last_error_date)
+      : 999999;
+    const hasRecentError = Boolean(info.last_error_message) && errAgeSec < 300 && pendingCount >= 2;
+    const hasStuckPending = pendingCount >= 5;
     const noSharedKv = !env.CAFE_KV;
 
-    if (noSharedKv || isPreviewHost || isDifferentOrigin || hasError || hasStuckPending) {
+    if (noSharedKv || isPreviewHost || isDifferentOrigin || hasRecentError || hasStuckPending) {
       const deleted = await deleteTelegramWebhookKeepPending(botToken);
       if (deleted) {
         const tokenKey = botToken.slice(-12);
         await kvDelete(env, `tg_webhook_url:${tokenKey}`).catch(() => {});
-        await kvPut(env, `tg_webhook_disabled:${tokenKey}`, '1', 600).catch(() => {});
+        await kvPut(env, `tg_webhook_disabled:${tokenKey}`, '1', 120).catch(() => {});
         return true;
       }
     }
@@ -2570,10 +2575,13 @@ async function handleSingleTelegramUpdate(
           dirty = true;
         }
       }
-      await answerTelegramCallback(botToken, cb.id, '🪪 បានធ្វើបច្ចុប្បន្នភាពកាតរបស់អ្នក!');
+      const tasks: Array<Promise<unknown>> = [
+        answerTelegramCallback(botToken, cb.id, '🪪 បានធ្វើបច្ចុប្បន្នភាពកាតរបស់អ្នក!'),
+      ];
       if (member) {
-        await sendMemberCardToTelegram(db, botToken, String(cb.from.id), member, publicOrigin);
+        tasks.push(sendMemberCardToTelegram(db, botToken, String(cb.from.id), member, publicOrigin));
       }
+      await Promise.all(tasks);
       return { dirty, sessionRef };
     }
 
@@ -2647,34 +2655,44 @@ async function handleSingleTelegramUpdate(
           'ការចូលគណនីត្រូវបានបដិសេធដោយម្ចាស់ Telegram ផ្ទាល់! សូមកុំចែករំលែកតំណភ្ជាប់ឬ QR Code ទៅអ្នកដទៃ។';
         await kvPut(env, `tg:${targetId}`, JSON.stringify(authSess), 600);
         if (targetId === activeNonce) sessionRef = authSess;
-        await answerTelegramCallback(botToken, cb.id, '🛡️ បានបដិសេធការចូលដោយសុវត្ថិភាព!');
+        const tasks: Array<Promise<unknown>> = [
+          answerTelegramCallback(botToken, cb.id, '🛡️ បានបដិសេធការចូលដោយសុវត្ថិភាព!'),
+        ];
         if (editMsgId) {
-          await editTelegramReplyText(
-            botToken,
-            editChatId,
-            editMsgId,
-            `🛡️ <b>បានបដិសេធការចូលគណនី · ${escapeTgHtml(shopBrand)}</b>\n\n` +
-              `🔐 កូដវគ្គ៖ <code>${escapeTgHtml(authSess.verifyCode)}</code>\n` +
-              `❌ សំណើនេះត្រូវបានបិទខ្ទប់ដោយសុវត្ថិភាព។`
+          tasks.push(
+            editTelegramReplyText(
+              botToken,
+              editChatId,
+              editMsgId,
+              `🛡️ <b>បានបដិសេធការចូលគណនី · ${escapeTgHtml(shopBrand)}</b>\n\n` +
+                `🔐 កូដវគ្គ៖ <code>${escapeTgHtml(authSess.verifyCode)}</code>\n` +
+                `❌ សំណើនេះត្រូវបានបិទខ្ទប់ដោយសុវត្ថិភាព។`
+            )
           );
         }
+        await Promise.all(tasks);
       } else {
         authSess.approvedByTelegram = true;
         authSess.error = undefined;
         await kvPut(env, `tg:${targetId}`, JSON.stringify(authSess), 600);
         if (targetId === activeNonce) sessionRef = authSess;
-        await answerTelegramCallback(botToken, cb.id, '✅ អនុញ្ញាតការចូលគណនីជោគជ័យ!');
+        const approveTasks: Array<Promise<unknown>> = [
+          answerTelegramCallback(botToken, cb.id, '✅ អនុញ្ញាតការចូលគណនីជោគជ័យ!'),
+        ];
         if (editMsgId) {
-          await editTelegramReplyText(
-            botToken,
-            editChatId,
-            editMsgId,
-            `✅ <b>បានអនុញ្ញាតការចូលគណនី · ${escapeTgHtml(shopBrand)}</b>\n\n` +
-              `🔐 កូដផ្ទៀងផ្ទាត់៖ <code>${escapeTgHtml(authSess.verifyCode)}</code>\n` +
-              `💻 ឧបករណ៍៖ <b>${escapeTgHtml(authSess.deviceLabel || 'Web Browser')}</b>\n\n` +
-              `📲 <i>សូមត្រឡប់ទៅគេហទំព័រវិញ គណនីរបស់អ្នកកំពុងដំណើរការស្វ័យប្រវត្តិ!</i>`
+          approveTasks.push(
+            editTelegramReplyText(
+              botToken,
+              editChatId,
+              editMsgId,
+              `✅ <b>បានអនុញ្ញាតការចូលគណនី · ${escapeTgHtml(shopBrand)}</b>\n\n` +
+                `🔐 កូដផ្ទៀងផ្ទាត់៖ <code>${escapeTgHtml(authSess.verifyCode)}</code>\n` +
+                `💻 ឧបករណ៍៖ <b>${escapeTgHtml(authSess.deviceLabel || 'Web Browser')}</b>\n\n` +
+                `📲 <i>សូមត្រឡប់ទៅគេហទំព័រវិញ គណនីរបស់អ្នកកំពុងដំណើរការស្វ័យប្រវត្តិ!</i>`
+            )
           );
         }
+        await Promise.all(approveTasks);
         // Immediately register/fetch member and send their Member Card + Scannable QR Code in Telegram
         const upRes = upsertMember(db, {
           targetMemberId: authSess.memberId,
@@ -2711,7 +2729,20 @@ async function handleSingleTelegramUpdate(
     }
 
     if (action === 'ord_ok' || action === 'ord_rdy' || action === 'ord_done' || action === 'ord_paid') {
-      const ordIdx = targetId ? db.orders.findIndex((o) => String(o.id) === targetId) : -1;
+      let ordIdx = targetId ? db.orders.findIndex((o) => String(o.id) === targetId) : -1;
+      if (ordIdx === -1 && targetId && env.CAFE_KV) {
+        // Brief retry in case webhook arrives at another edge PoP right after order placement
+        for (const waitMs of [400, 800]) {
+          await new Promise((r) => setTimeout(r, waitMs));
+          const freshDb = await loadDb(env);
+          const foundIdx = freshDb.orders.findIndex((o) => String(o.id) === targetId);
+          if (foundIdx !== -1) {
+            db.orders = freshDb.orders;
+            ordIdx = foundIdx;
+            break;
+          }
+        }
+      }
       if (ordIdx === -1) {
         await answerTelegramCallback(botToken, cb.id, 'រកមិនឃើញការកម្ម៉ង់នេះទេ');
         return { dirty, sessionRef };
@@ -2731,14 +2762,16 @@ async function handleSingleTelegramUpdate(
         ord.paymentCurrency = 'USD';
         db.orders[ordIdx] = ord;
         dirty = true;
-        await answerTelegramCallback(botToken, cb.id, `💵 បានបញ្ជាក់ទទួលប្រាក់ ${targetId}!`);
-        await editTelegramOrderMessage(
-          env,
-          botToken,
-          db,
-          ord,
-          `💵 <b>ស្ថានភាព៖ ទទួលប្រាក់រួចរាល់ដោយ ${escapeTgHtml(reviewerName)} (Telegram)</b>`
-        );
+        await Promise.all([
+          answerTelegramCallback(botToken, cb.id, `💵 បានបញ្ជាក់ទទួលប្រាក់ ${targetId}!`),
+          editTelegramOrderMessage(
+            env,
+            botToken,
+            db,
+            ord,
+            `💵 <b>ស្ថានភាព៖ ទទួលប្រាក់រួចរាល់ដោយ ${escapeTgHtml(reviewerName)} (Telegram)</b>`
+          ),
+        ]);
         return { dirty, sessionRef };
       }
 
@@ -2762,8 +2795,10 @@ async function handleSingleTelegramUpdate(
           : nextStatus === 'Ready'
             ? `🚀 <b>ស្ថានភាព៖ រួចរាល់ / កំពុងដឹកជញ្ជូន (${escapeTgHtml(reviewerName)})</b>`
             : `✔️ <b>ស្ថានភាព៖ បានបញ្ចប់រួចរាល់ (${escapeTgHtml(reviewerName)})</b>`;
-      await answerTelegramCallback(botToken, cb.id, answerText);
-      await editTelegramOrderMessage(env, botToken, db, ord, footerHtml);
+      await Promise.all([
+        answerTelegramCallback(botToken, cb.id, answerText),
+        editTelegramOrderMessage(env, botToken, db, ord, footerHtml),
+      ]);
       return { dirty, sessionRef };
     }
 
@@ -2781,36 +2816,42 @@ async function handleSingleTelegramUpdate(
       paySess.paidAmount = paySess.expectedAmount;
       paySess.transactionRef = paySess.transactionRef || paySess.billNumber;
       paySess.error = undefined;
-      await kvPut(env, `pay:${targetId}`, JSON.stringify(paySess), 900);
-      await answerTelegramCallback(botToken, cb.id, '✅ បានបញ្ជាក់ទទួលប្រាក់គ្រប់!');
-      await editTelegramPaymentMessage(
-        botToken,
-        db,
-        paySess,
-        `✅ <b>ស្ថានភាព៖ បានបញ្ជាក់ទទួលលុយគ្រប់ដោយ ${reviewerName}</b>`
-      );
+      await Promise.all([
+        kvPut(env, `pay:${targetId}`, JSON.stringify(paySess), 900),
+        answerTelegramCallback(botToken, cb.id, '✅ បានបញ្ជាក់ទទួលប្រាក់គ្រប់!'),
+        editTelegramPaymentMessage(
+          botToken,
+          db,
+          paySess,
+          `✅ <b>ស្ថានភាព៖ បានបញ្ជាក់ទទួលលុយគ្រប់ដោយ ${reviewerName}</b>`
+        ),
+      ]);
     } else if (action === 'pay_amt') {
       paySess.status = 'amount_mismatch';
       paySess.error = 'ម្ចាស់ហាងជូនដំណឹងថា ចំនួនលុយវេរចូលមិនគ្រប់តាមវិក្កយបត្រទេ! សូមពិនិត្យម្តងទៀត។';
-      await kvPut(env, `pay:${targetId}`, JSON.stringify(paySess), 900);
-      await answerTelegramCallback(botToken, cb.id, '⚠️ បានជូនដំណឹងភ្ញៀវថាខ្វះចំនួនលុយ');
-      await editTelegramPaymentMessage(
-        botToken,
-        db,
-        paySess,
-        `⚠️ <b>ស្ថានភាព៖ លុយចូលមិនគ្រប់ចំនួន (${reviewerName})</b>`
-      );
+      await Promise.all([
+        kvPut(env, `pay:${targetId}`, JSON.stringify(paySess), 900),
+        answerTelegramCallback(botToken, cb.id, '⚠️ បានជូនដំណឹងភ្ញៀវថាខ្វះចំនួនលុយ'),
+        editTelegramPaymentMessage(
+          botToken,
+          db,
+          paySess,
+          `⚠️ <b>ស្ថានភាព៖ លុយចូលមិនគ្រប់ចំនួន (${reviewerName})</b>`
+        ),
+      ]);
     } else if (action === 'pay_no') {
       paySess.status = 'rejected';
       paySess.error = 'ម្ចាស់ហាងជូនដំណឹងថា មិនទាន់ឃើញទឹកប្រាក់ចូលធនាគារទេ! សូមផ្ទៀងផ្ទាត់ម្តងទៀត។';
-      await kvPut(env, `pay:${targetId}`, JSON.stringify(paySess), 900);
-      await answerTelegramCallback(botToken, cb.id, '❌ បានបដិសេធ៖ មិនទាន់ឃើញលុយចូល');
-      await editTelegramPaymentMessage(
-        botToken,
-        db,
-        paySess,
-        `❌ <b>ស្ថានភាព៖ មិនទាន់ទទួលបានប្រាក់ (${reviewerName})</b>`
-      );
+      await Promise.all([
+        kvPut(env, `pay:${targetId}`, JSON.stringify(paySess), 900),
+        answerTelegramCallback(botToken, cb.id, '❌ បានបដិសេធ៖ មិនទាន់ឃើញលុយចូល'),
+        editTelegramPaymentMessage(
+          botToken,
+          db,
+          paySess,
+          `❌ <b>ស្ថានភាព៖ មិនទាន់ទទួលបានប្រាក់ (${reviewerName})</b>`
+        ),
+      ]);
     }
     return { dirty, sessionRef };
   }
@@ -5315,6 +5356,9 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
     const chatId = getEffectiveChatId(env, db);
 
     if (isNew && botToken && chatId) {
+      if (env.CAFE_KV && isWebhookCapableOrigin(workerPublicOrigin)) {
+        void ensureTelegramWebhook(env, botToken, workerPublicOrigin);
+      }
       const msg = buildOrderTelegramMessageText(db, order);
       const markup = getOrderTelegramKeyboard(
         String(order.id),
@@ -5439,6 +5483,9 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
         },
         400
       );
+    }
+    if (env.CAFE_KV && isWebhookCapableOrigin(workerPublicOrigin)) {
+      await ensureTelegramWebhook(env, botToken, workerPublicOrigin);
     }
     const msg = buildOrderTelegramMessageText(db, order);
     const markup = getOrderTelegramKeyboard(

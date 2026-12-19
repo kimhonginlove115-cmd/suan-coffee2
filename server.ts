@@ -2219,10 +2219,13 @@ async function handleSingleTelegramUpdate(
           dirty = true;
         }
       }
-      await answerTelegramCallback(botToken, cb.id, '🪪 បានធ្វើបច្ចុប្បន្នភាពកាតរបស់អ្នក!');
+      const tasks: Array<Promise<unknown>> = [
+        answerTelegramCallback(botToken, cb.id, '🪪 បានធ្វើបច្ចុប្បន្នភាពកាតរបស់អ្នក!'),
+      ];
       if (member) {
-        await sendMemberCardToTelegram(botToken, String(cb.from.id), member, publicOrigin);
+        tasks.push(sendMemberCardToTelegram(botToken, String(cb.from.id), member, publicOrigin));
       }
+      await Promise.all(tasks);
       return dirty;
     }
 
@@ -2289,32 +2292,42 @@ async function handleSingleTelegramUpdate(
         authSess.approvedByTelegram = false;
         authSess.error =
           'ការចូលគណនីត្រូវបានបដិសេធដោយម្ចាស់ Telegram ផ្ទាល់! សូមកុំចែករំលែកតំណភ្ជាប់ឬ QR Code ទៅអ្នកដទៃ។';
-        await answerTelegramCallback(botToken, cb.id, '🛡️ បានបដិសេធការចូលដោយសុវត្ថិភាព!');
+        const denyTasks: Array<Promise<unknown>> = [
+          answerTelegramCallback(botToken, cb.id, '🛡️ បានបដិសេធការចូលដោយសុវត្ថិភាព!'),
+        ];
         if (editMsgId) {
-          await editTelegramReplyText(
-            botToken,
-            editChatId,
-            editMsgId,
-            `🛡️ <b>បានបដិសេធការចូលគណនី · ${escapeTgHtml(shopBrand)}</b>\n\n` +
-              `🔐 កូដវគ្គ៖ <code>${escapeTgHtml(authSess.verifyCode)}</code>\n` +
-              `❌ សំណើនេះត្រូវបានបិទខ្ទប់ដោយសុវត្ថិភាព។`
+          denyTasks.push(
+            editTelegramReplyText(
+              botToken,
+              editChatId,
+              editMsgId,
+              `🛡️ <b>បានបដិសេធការចូលគណនី · ${escapeTgHtml(shopBrand)}</b>\n\n` +
+                `🔐 កូដវគ្គ៖ <code>${escapeTgHtml(authSess.verifyCode)}</code>\n` +
+                `❌ សំណើនេះត្រូវបានបិទខ្ទប់ដោយសុវត្ថិភាព។`
+            )
           );
         }
+        await Promise.all(denyTasks);
       } else {
         authSess.approvedByTelegram = true;
         authSess.error = undefined;
-        await answerTelegramCallback(botToken, cb.id, '✅ អនុញ្ញាតការចូលគណនីជោគជ័យ!');
+        const approveTasks: Array<Promise<unknown>> = [
+          answerTelegramCallback(botToken, cb.id, '✅ អនុញ្ញាតការចូលគណនីជោគជ័យ!'),
+        ];
         if (editMsgId) {
-          await editTelegramReplyText(
-            botToken,
-            editChatId,
-            editMsgId,
-            `✅ <b>បានអនុញ្ញាតការចូលគណនី · ${escapeTgHtml(shopBrand)}</b>\n\n` +
-              `🔐 កូដផ្ទៀងផ្ទាត់៖ <code>${escapeTgHtml(authSess.verifyCode)}</code>\n` +
-              `💻 ឧបករណ៍៖ <b>${escapeTgHtml(authSess.deviceLabel || 'Web Browser')}</b>\n\n` +
-              `📲 <i>សូមត្រឡប់ទៅគេហទំព័រវិញ គណនីរបស់អ្នកកំពុងដំណើរការស្វ័យប្រវត្តិ!</i>`
+          approveTasks.push(
+            editTelegramReplyText(
+              botToken,
+              editChatId,
+              editMsgId,
+              `✅ <b>បានអនុញ្ញាតការចូលគណនី · ${escapeTgHtml(shopBrand)}</b>\n\n` +
+                `🔐 កូដផ្ទៀងផ្ទាត់៖ <code>${escapeTgHtml(authSess.verifyCode)}</code>\n` +
+                `💻 ឧបករណ៍៖ <b>${escapeTgHtml(authSess.deviceLabel || 'Web Browser')}</b>\n\n` +
+                `📲 <i>សូមត្រឡប់ទៅគេហទំព័រវិញ គណនីរបស់អ្នកកំពុងដំណើរការស្វ័យប្រវត្តិ!</i>`
+            )
           );
         }
+        await Promise.all(approveTasks);
         // Immediately register/fetch member and send their Member Card + Scannable QR Code in Telegram
         const upRes = upsertMember({
           targetMemberId: authSess.memberId,
@@ -2369,12 +2382,14 @@ async function handleSingleTelegramUpdate(
         ord.paymentCurrency = 'USD';
         serverOrders.set(targetId, ord);
         dirty = true;
-        await answerTelegramCallback(botToken, cb.id, `💵 បានបញ្ជាក់ទទួលប្រាក់ ${targetId}!`);
-        await editTelegramOrderMessage(
-          botToken,
-          ord,
-          `💵 <b>ស្ថានភាព៖ ទទួលប្រាក់រួចរាល់ដោយ ${escapeTgHtml(reviewerName)} (Telegram)</b>`
-        );
+        await Promise.all([
+          answerTelegramCallback(botToken, cb.id, `💵 បានបញ្ជាក់ទទួលប្រាក់ ${targetId}!`),
+          editTelegramOrderMessage(
+            botToken,
+            ord,
+            `💵 <b>ស្ថានភាព៖ ទទួលប្រាក់រួចរាល់ដោយ ${escapeTgHtml(reviewerName)} (Telegram)</b>`
+          ),
+        ]);
         return dirty;
       }
 
@@ -2398,8 +2413,10 @@ async function handleSingleTelegramUpdate(
           : nextStatus === 'Ready'
             ? `🚀 <b>ស្ថានភាព៖ រួចរាល់ / កំពុងដឹកជញ្ជូន (${escapeTgHtml(reviewerName)})</b>`
             : `✔️ <b>ស្ថានភាព៖ បានបញ្ចប់រួចរាល់ (${escapeTgHtml(reviewerName)})</b>`;
-      await answerTelegramCallback(botToken, cb.id, answerText);
-      await editTelegramOrderMessage(botToken, ord, footerHtml);
+      await Promise.all([
+        answerTelegramCallback(botToken, cb.id, answerText),
+        editTelegramOrderMessage(botToken, ord, footerHtml),
+      ]);
       return dirty;
     }
 
@@ -2415,30 +2432,36 @@ async function handleSingleTelegramUpdate(
       sess.paidAmount = sess.expectedAmount;
       sess.transactionRef = sess.transactionRef || sess.billNumber;
       sess.error = undefined;
-      await answerTelegramCallback(botToken, cb.id, '✅ បានបញ្ជាក់ទទួលប្រាក់គ្រប់!');
-      await editTelegramPaymentMessage(
-        botToken,
-        sess,
-        `✅ <b>ស្ថានភាព៖ បានបញ្ជាក់ទទួលលុយគ្រប់ដោយ ${reviewerName}</b>`
-      );
+      await Promise.all([
+        answerTelegramCallback(botToken, cb.id, '✅ បានបញ្ជាក់ទទួលប្រាក់គ្រប់!'),
+        editTelegramPaymentMessage(
+          botToken,
+          sess,
+          `✅ <b>ស្ថានភាព៖ បានបញ្ជាក់ទទួលលុយគ្រប់ដោយ ${reviewerName}</b>`
+        ),
+      ]);
     } else if (action === 'pay_amt') {
       sess.status = 'amount_mismatch';
       sess.error = 'ម្ចាស់ហាងជូនដំណឹងថា ចំនួនលុយវេរចូលមិនគ្រប់តាមវិក្កយបត្រទេ! សូមពិនិត្យម្តងទៀត។';
-      await answerTelegramCallback(botToken, cb.id, '⚠️ បានជូនដំណឹងភ្ញៀវថាខ្វះចំនួនលុយ');
-      await editTelegramPaymentMessage(
-        botToken,
-        sess,
-        `⚠️ <b>ស្ថានភាព៖ លុយចូលមិនគ្រប់ចំនួន (${reviewerName})</b>`
-      );
+      await Promise.all([
+        answerTelegramCallback(botToken, cb.id, '⚠️ បានជូនដំណឹងភ្ញៀវថាខ្វះចំនួនលុយ'),
+        editTelegramPaymentMessage(
+          botToken,
+          sess,
+          `⚠️ <b>ស្ថានភាព៖ លុយចូលមិនគ្រប់ចំនួន (${reviewerName})</b>`
+        ),
+      ]);
     } else if (action === 'pay_no') {
       sess.status = 'rejected';
       sess.error = 'ម្ចាស់ហាងជូនដំណឹងថា មិនទាន់ឃើញទឹកប្រាក់ចូលធនាគារទេ! សូមផ្ទៀងផ្ទាត់ម្តងទៀត។';
-      await answerTelegramCallback(botToken, cb.id, '❌ បានបដិសេធ៖ មិនទាន់ឃើញលុយចូល');
-      await editTelegramPaymentMessage(
-        botToken,
-        sess,
-        `❌ <b>ស្ថានភាព៖ មិនទាន់ទទួលបានប្រាក់ (${reviewerName})</b>`
-      );
+      await Promise.all([
+        answerTelegramCallback(botToken, cb.id, '❌ បានបដិសេធ៖ មិនទាន់ឃើញលុយចូល'),
+        editTelegramPaymentMessage(
+          botToken,
+          sess,
+          `❌ <b>ស្ថានភាព៖ មិនទាន់ទទួលបានប្រាក់ (${reviewerName})</b>`
+        ),
+      ]);
     }
     return dirty;
   }
@@ -2677,6 +2700,7 @@ async function healTelegramWebhookIfBroken(botToken: string, publicOrigin: strin
       result?: {
         url?: string;
         last_error_message?: string;
+        last_error_date?: number;
         pending_update_count?: number;
       };
     };
@@ -2693,10 +2717,14 @@ async function healTelegramWebhookIfBroken(botToken: string, publicOrigin: strin
       webhookUrl.includes('127.0.0.1') ||
       webhookUrl.includes('.local');
     const isDifferentOrigin = Boolean(cleanOrigin && !webhookUrl.startsWith(cleanOrigin));
-    const hasError = Boolean(info.last_error_message);
-    const hasStuckPending = Number(info.pending_update_count || 0) > 0;
+    const pendingCount = Number(info.pending_update_count || 0);
+    const errAgeSec = info.last_error_date
+      ? Math.floor(Date.now() / 1000) - Number(info.last_error_date)
+      : 999999;
+    const hasRecentError = Boolean(info.last_error_message) && errAgeSec < 300 && pendingCount >= 2;
+    const hasStuckPending = pendingCount >= 5;
 
-    if (isPreviewHost || isDifferentOrigin || hasError || hasStuckPending) {
+    if (isPreviewHost || isDifferentOrigin || hasRecentError || hasStuckPending) {
       const delRes = await fetchWithTimeout(
         `https://api.telegram.org/bot${botToken}/deleteWebhook`,
         {
@@ -5679,13 +5707,13 @@ async function startServer() {
     console.log(`${getShopBrandTitle()} server listening on http://0.0.0.0:${PORT}`);
   });
 
-  // Background Telegram Bot polling so /card, /start & approval buttons respond even when customers leave the website
+  // Background Telegram Bot polling so /card, /start & order buttons respond instantly even when customers leave the website
   setInterval(() => {
     const token = getEffectiveBotToken();
     if (token) {
       void processTelegramUpdates(token);
     }
-  }, 2000);
+  }, 1000);
 }
 
 startServer();
