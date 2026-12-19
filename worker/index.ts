@@ -5366,13 +5366,18 @@ async function handleApiRequest(
 
   if (path === '/api/orders' && method === 'GET') {
     const botToken = getEffectiveBotToken(env, db);
-    if (botToken && url.searchParams.get('skipTg') !== '1' && Date.now() - lastOrdersTgPollAt >= 1200) {
-      const webhookCached = env.CAFE_KV
-        ? await kvGet(env, `tg_webhook_url:${botToken.slice(-12)}`).catch(() => null)
-        : null;
-      if (!webhookCached) {
+    if (botToken && url.searchParams.get('skipTg') !== '1' && Date.now() - lastOrdersTgPollAt >= 3000) {
+      const [webhookCached, webhookHint] = env.CAFE_KV
+        ? await Promise.all([
+            kvGet(env, `tg_webhook_url:${botToken.slice(-12)}`).catch(() => null),
+            isWebhookCapableOrigin(workerPublicOrigin)
+              ? kvGet(env, `tg_active_webhook_hint:${workerPublicOrigin}`).catch(() => null)
+              : Promise.resolve(null),
+          ])
+        : [null, null];
+      if (!webhookCached && webhookHint !== '1') {
         lastOrdersTgPollAt = Date.now();
-        await processTelegramUpdates(env, db, botToken, undefined, undefined, workerPublicOrigin);
+        runBg(processTelegramUpdates(env, db, botToken, undefined, undefined, workerPublicOrigin));
       }
     }
     const includeSlips = url.searchParams.get('includeSlips') === '1';

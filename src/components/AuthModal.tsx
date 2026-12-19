@@ -134,6 +134,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const tgWidgetContainerRef = useRef<HTMLDivElement | null>(null);
   const tgAutoTriedRef = useRef(false);
   const tgPollInFlightRef = useRef(false);
+  const tgPollAbortRef = useRef<AbortController | null>(null);
+  const tgPollStartedAtRef = useRef(0);
+  const tgPollSeqRef = useRef(0);
 
   // Official Telegram Gateway / SMS OTP Verification State
   const [showSmsOtp, setShowSmsOtp] = useState(true);
@@ -260,27 +263,43 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   // Poll function for active Telegram bot link (requires cryptographic pollSecret)
   const pollTelegramNonce = useCallback(
-    async (nonce: string, secretOverride?: string | null, manual = false) => {
+    async (
+      nonce: string,
+      secretOverride?: string | null,
+      manual = false,
+      forceAbortStale = false
+    ) => {
       const secret = secretOverride ?? tgPollSecret;
       if (!secret) return false;
-      if (tgPollInFlightRef.current) return false;
+      const now = Date.now();
+      if (tgPollInFlightRef.current) {
+        const elapsed = now - tgPollStartedAtRef.current;
+        if (manual || (forceAbortStale && elapsed > 400)) {
+          tgPollAbortRef.current?.abort();
+        } else {
+          return false;
+        }
+      }
+      const seq = ++tgPollSeqRef.current;
+      const ctrl = new AbortController();
+      tgPollAbortRef.current = ctrl;
+      tgPollStartedAtRef.current = now;
       tgPollInFlightRef.current = true;
       if (manual) setTgChecking(true);
+      const timerId = setTimeout(() => ctrl.abort(), 5000);
       try {
-        const res = await fetchWithTimeout(
-          '/api/auth/telegram/poll-link',
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              nonce,
-              pollSecret: secret,
-              ...(manual ? { forceCheck: true } : {}),
-            }),
-          },
-          5500
-        );
+        const res = await fetch('/api/auth/telegram/poll-link', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: ctrl.signal,
+          body: JSON.stringify({
+            nonce,
+            pollSecret: secret,
+            ...(manual ? { forceCheck: true } : {}),
+          }),
+        });
         const data = await res.json();
+        if (seq !== tgPollSeqRef.current) return false;
         if (data?.ok && data.linked && data.member) {
           setTgWaiting(false);
           setTgDeepLink(null);
@@ -329,13 +348,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           setAuthError(data.error);
           return true;
         }
-      } catch {
-        if (manual) {
+      } catch (err) {
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        if (manual && !isAbort && seq === tgPollSeqRef.current) {
           onToast(isEn ? 'Connection timeout, please try again.' : 'ការតភ្ជាប់យឺត សូមព្យាយាមម្តងទៀត');
         }
       } finally {
-        tgPollInFlightRef.current = false;
-        if (manual) setTgChecking(false);
+        clearTimeout(timerId);
+        if (seq === tgPollSeqRef.current) {
+          tgPollInFlightRef.current = false;
+          tgPollAbortRef.current = null;
+          if (manual) setTgChecking(false);
+        }
       }
       return false;
     },
@@ -346,16 +370,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   useEffect(() => {
     if (!isOpen || !tgWaiting || !tgNonce || !tgPollSecret) return;
     let stopped = false;
+    let followUpTimer: ReturnType<typeof setTimeout> | null = null;
 
     const timer = setInterval(() => {
       if (!stopped && document.visibilityState !== 'hidden') {
-        pollTelegramNonce(tgNonce, tgPollSecret);
+        void pollTelegramNonce(tgNonce, tgPollSecret);
       }
     }, 1000);
 
     const handleReturnFromTelegram = () => {
       if (!stopped && document.visibilityState !== 'hidden') {
-        pollTelegramNonce(tgNonce, tgPollSecret);
+        void pollTelegramNonce(tgNonce, tgPollSecret, false, true);
+        if (followUpTimer) clearTimeout(followUpTimer);
+        followUpTimer = setTimeout(() => {
+          if (!stopped && document.visibilityState !== 'hidden') {
+            void pollTelegramNonce(tgNonce, tgPollSecret, false, true);
+          }
+        }, 450);
       }
     };
     window.addEventListener('focus', handleReturnFromTelegram);
@@ -365,6 +396,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     return () => {
       stopped = true;
       clearInterval(timer);
+      if (followUpTimer) clearTimeout(followUpTimer);
+      tgPollAbortRef.current?.abort();
       window.removeEventListener('focus', handleReturnFromTelegram);
       window.removeEventListener('pageshow', handleReturnFromTelegram);
       document.removeEventListener('visibilitychange', handleReturnFromTelegram);
