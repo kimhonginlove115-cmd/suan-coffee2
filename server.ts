@@ -2664,11 +2664,65 @@ let lastOrdersTgPollAt = 0;
 let tgPollInFlight: Promise<void> | null = null;
 let lastTgWebhookConflictAt = 0;
 
-async function processTelegramUpdates(botToken: string): Promise<void> {
-  if (!botToken) return;
-  if (tgPollInFlight) return tgPollInFlight;
+async function healTelegramWebhookIfBroken(botToken: string, publicOrigin: string): Promise<boolean> {
+  if (!botToken) return false;
+  try {
+    const infoRes = await fetchWithTimeout(
+      `https://api.telegram.org/bot${botToken}/getWebhookInfo`,
+      {},
+      4500
+    );
+    const infoData = (await infoRes.json()) as {
+      ok?: boolean;
+      result?: {
+        url?: string;
+        last_error_message?: string;
+        pending_update_count?: number;
+      };
+    };
+    const info = infoData.result;
+    if (!infoData.ok || !info || !info.url) return true;
 
-  tgPollInFlight = (async () => {
+    const cleanOrigin = String(publicOrigin || '').trim().replace(/\/+$/, '');
+    const webhookUrl = String(info.url);
+    const isPreviewHost =
+      webhookUrl.includes('ais-dev-') ||
+      webhookUrl.includes('ais-pre-') ||
+      webhookUrl.includes('.run.app') ||
+      webhookUrl.includes('localhost') ||
+      webhookUrl.includes('127.0.0.1') ||
+      webhookUrl.includes('.local');
+    const isDifferentOrigin = Boolean(cleanOrigin && !webhookUrl.startsWith(cleanOrigin));
+    const hasError = Boolean(info.last_error_message);
+    const hasStuckPending = Number(info.pending_update_count || 0) > 0;
+
+    if (isPreviewHost || isDifferentOrigin || hasError || hasStuckPending) {
+      const delRes = await fetchWithTimeout(
+        `https://api.telegram.org/bot${botToken}/deleteWebhook`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ drop_pending_updates: false }),
+        },
+        4500
+      );
+      const delData = (await delRes.json()) as { ok?: boolean };
+      if (delData.ok) {
+        console.log('[telegram] Cleared stale/broken webhook; resumed getUpdates polling.');
+        return true;
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+  return false;
+}
+
+async function processTelegramUpdates(botToken: string, allowWebhookHeal = true): Promise<void> {
+  if (!botToken) return;
+  if (tgPollInFlight && allowWebhookHeal) return tgPollInFlight;
+
+  const runner = (async () => {
     try {
       const updRes = await fetchWithTimeout(
         `https://api.telegram.org/bot${botToken}/getUpdates?offset=${db.lastTelegramUpdateOffset}&limit=40&timeout=0`,
@@ -2682,9 +2736,16 @@ async function processTelegramUpdates(botToken: string): Promise<void> {
         result?: TelegramUpdatePayload[];
       };
 
+      const publicOrigin = getPublicHttpsOrigin();
+
       if (updRes.status === 409 || updData.error_code === 409) {
-        if (Date.now() - lastTgWebhookConflictAt > 60_000) {
+        if (allowWebhookHeal && Date.now() - lastTgWebhookConflictAt > 15_000) {
           lastTgWebhookConflictAt = Date.now();
+          const healed = await healTelegramWebhookIfBroken(botToken, publicOrigin);
+          if (healed) {
+            await processTelegramUpdates(botToken, false);
+            return;
+          }
           console.log('[telegram] Webhook is active; updates arrive via /api/telegram/webhook.');
         }
         return;
@@ -2692,7 +2753,6 @@ async function processTelegramUpdates(botToken: string): Promise<void> {
 
       if (!updData.ok || !Array.isArray(updData.result) || updData.result.length === 0) return;
 
-      const publicOrigin = getPublicHttpsOrigin();
       let dirty = false;
 
       for (const upd of updData.result) {
@@ -2704,21 +2764,28 @@ async function processTelegramUpdates(botToken: string): Promise<void> {
     } catch {
       // non-fatal poll failure
     } finally {
-      tgPollInFlight = null;
+      if (allowWebhookHeal) tgPollInFlight = null;
     }
   })();
 
-  return tgPollInFlight;
+  if (allowWebhookHeal) {
+    tgPollInFlight = runner;
+  }
+  return runner;
 }
 
 app.post('/api/telegram/webhook', async (req, res) => {
-  const botToken = getEffectiveBotToken();
-  if (!botToken) return res.json({ ok: true });
-  const upd = req.body as TelegramUpdatePayload;
-  if (upd && typeof upd === 'object' && typeof upd.update_id === 'number') {
-    const publicOrigin = getPublicHttpsOrigin();
-    const dirty = await handleSingleTelegramUpdate(botToken, upd, publicOrigin);
-    if (dirty) flushDb();
+  try {
+    const botToken = getEffectiveBotToken();
+    if (!botToken) return res.json({ ok: true });
+    const upd = req.body as TelegramUpdatePayload;
+    if (upd && typeof upd === 'object' && typeof upd.update_id === 'number') {
+      const publicOrigin = getPublicHttpsOrigin();
+      const dirty = await handleSingleTelegramUpdate(botToken, upd, publicOrigin);
+      if (dirty) flushDb();
+    }
+  } catch {
+    // always acknowledge webhook to prevent retry storms
   }
   return res.json({ ok: true });
 });
@@ -3355,6 +3422,7 @@ app.post('/api/auth/telegram/poll-link', async (req, res) => {
       ok: true,
       linked: false,
       step,
+      verifyCode: updated.verifyCode,
     });
   }
 
@@ -3366,6 +3434,7 @@ app.post('/api/auth/telegram/poll-link', async (req, res) => {
       : session.mode === 'login'
       ? 'awaiting_approval'
       : 'awaiting_contact',
+    verifyCode: session.verifyCode,
   });
 });
 

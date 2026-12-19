@@ -1840,19 +1840,111 @@ async function sendTelegramBotPhoto(
   }
 }
 
+function isWebhookCapableOrigin(origin: string): boolean {
+  if (!isSafeTelegramWebAppUrl(origin)) return false;
+  try {
+    const host = new URL(origin.trim()).hostname.toLowerCase();
+    if (
+      host.startsWith('ais-dev-') ||
+      host.startsWith('ais-pre-') ||
+      host.endsWith('.run.app') ||
+      host.endsWith('.ngrok.io')
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function deleteTelegramWebhookKeepPending(botToken: string): Promise<boolean> {
+  if (!botToken) return false;
+  try {
+    const resp = await fetchWithTimeout(
+      `https://api.telegram.org/bot${botToken}/deleteWebhook`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ drop_pending_updates: false }),
+      },
+      4500
+    );
+    const data = (await resp.json()) as { ok?: boolean };
+    return Boolean(data.ok);
+  } catch {
+    return false;
+  }
+}
+
+async function healTelegramWebhookIfBroken(
+  env: Env,
+  botToken: string,
+  publicOrigin: string
+): Promise<boolean> {
+  if (!botToken) return false;
+  try {
+    const infoRes = await fetchWithTimeout(
+      `https://api.telegram.org/bot${botToken}/getWebhookInfo`,
+      {},
+      4500
+    );
+    const infoData = (await infoRes.json()) as {
+      ok?: boolean;
+      result?: {
+        url?: string;
+        last_error_message?: string;
+        pending_update_count?: number;
+      };
+    };
+    const info = infoData.result;
+    if (!infoData.ok || !info || !info.url) return true;
+
+    const cleanOrigin = publicOrigin.trim().replace(/\/+$/, '');
+    const webhookUrl = String(info.url);
+    const isPreviewHost =
+      webhookUrl.includes('ais-dev-') ||
+      webhookUrl.includes('ais-pre-') ||
+      webhookUrl.includes('.run.app') ||
+      webhookUrl.includes('localhost') ||
+      webhookUrl.includes('127.0.0.1') ||
+      webhookUrl.includes('.local');
+    const isDifferentOrigin = Boolean(cleanOrigin && !webhookUrl.startsWith(cleanOrigin));
+    const hasError = Boolean(info.last_error_message);
+    const hasStuckPending = Number(info.pending_update_count || 0) > 0;
+    const noSharedKv = !env.CAFE_KV;
+
+    if (noSharedKv || isPreviewHost || isDifferentOrigin || hasError || hasStuckPending) {
+      const deleted = await deleteTelegramWebhookKeepPending(botToken);
+      if (deleted) {
+        const tokenKey = botToken.slice(-12);
+        await kvDelete(env, `tg_webhook_url:${tokenKey}`).catch(() => {});
+        await kvPut(env, `tg_webhook_disabled:${tokenKey}`, '1', 600).catch(() => {});
+        return true;
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+  return false;
+}
+
 async function ensureTelegramWebhook(
   env: Env,
   botToken: string,
   publicOrigin: string,
   force = false
 ): Promise<boolean> {
-  if (!botToken || !isSafeTelegramWebAppUrl(publicOrigin)) return false;
+  if (!botToken || !env.CAFE_KV || !isWebhookCapableOrigin(publicOrigin)) return false;
   const cleanOrigin = publicOrigin.trim().replace(/\/+$/, '');
   const webhookUrl = `${cleanOrigin}/api/telegram/webhook`;
   const tokenKey = botToken.slice(-12);
   const cacheKey = `tg_webhook_url:${tokenKey}`;
+  const disabledKey = `tg_webhook_disabled:${tokenKey}`;
   if (!force) {
     try {
+      const disabled = await kvGet(env, disabledKey);
+      if (disabled) return false;
       const cached = await kvGet(env, cacheKey);
       if (cached === webhookUrl) return true;
     } catch {
@@ -1874,6 +1966,7 @@ async function ensureTelegramWebhook(
     );
     const data = (await resp.json()) as { ok?: boolean };
     if (data.ok) {
+      await kvDelete(env, disabledKey).catch(() => {});
       await kvPut(env, cacheKey, webhookUrl, 86400);
       return true;
     }
@@ -2757,11 +2850,25 @@ async function handleSingleTelegramUpdate(
   if (msgText.startsWith('/start') || msgText.startsWith('/register') || msgText === '/help') {
     const parts = msgText.split(/\s+/);
     const matchedNonce = parts[1];
-    const targetSess: TelegramLinkSession | null = matchedNonce
+    let targetSess: TelegramLinkSession | null = matchedNonce
       ? matchedNonce === activeNonce && sessionRef
         ? sessionRef
         : safeJsonParse<TelegramLinkSession>(await kvGet(env, `tg:${matchedNonce}`))
       : null;
+
+    if (
+      matchedNonce &&
+      !targetSess &&
+      env.CAFE_KV &&
+      (matchedNonce.startsWith('eb_') || matchedNonce.startsWith('ph_'))
+    ) {
+      // Ride out brief cross-PoP KV propagation lag when webhook hits a different edge node
+      for (const waitMs of [600, 1000]) {
+        await new Promise((r) => setTimeout(r, waitMs));
+        targetSess = safeJsonParse<TelegramLinkSession>(await kvGet(env, `tg:${matchedNonce}`));
+        if (targetSess) break;
+      }
+    }
 
     if (matchedNonce && targetSess) {
       targetSess.startedByTelegramId = String(from.id);
@@ -2951,7 +3058,8 @@ async function processTelegramUpdates(
   botToken: string,
   activeNonce?: string,
   activeSession?: TelegramLinkSession,
-  publicOrigin = ''
+  publicOrigin = '',
+  allowWebhookHeal = true
 ): Promise<TelegramLinkSession | undefined> {
   if (!botToken) return activeSession;
   let sessionRef = activeSession;
@@ -2968,6 +3076,12 @@ async function processTelegramUpdates(
     };
 
     if (updRes.status === 409 || updData.error_code === 409) {
+      if (allowWebhookHeal) {
+        const healed = await healTelegramWebhookIfBroken(env, botToken, publicOrigin);
+        if (healed) {
+          return processTelegramUpdates(env, db, botToken, activeNonce, sessionRef, publicOrigin, false);
+        }
+      }
       return sessionRef;
     }
 
@@ -3041,12 +3155,16 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
   const db = await loadDb(env);
 
   if (path === '/api/telegram/webhook' && method === 'POST') {
-    const botToken = getEffectiveBotToken(env, db);
-    if (!botToken) return jsonResponse({ ok: true });
-    const upd = (await readJsonBody(req)) as unknown as WorkerTelegramUpdateItem;
-    if (upd && typeof upd === 'object' && typeof upd.update_id === 'number') {
-      const res = await handleSingleTelegramUpdate(env, db, botToken, upd, workerPublicOrigin);
-      if (res.dirty) await saveDb(env, db);
+    try {
+      const botToken = getEffectiveBotToken(env, db);
+      if (!botToken) return jsonResponse({ ok: true });
+      const upd = (await readJsonBody(req)) as unknown as WorkerTelegramUpdateItem;
+      if (upd && typeof upd === 'object' && typeof upd.update_id === 'number') {
+        const res = await handleSingleTelegramUpdate(env, db, botToken, upd, workerPublicOrigin);
+        if (res.dirty) await saveDb(env, db);
+      }
+    } catch {
+      // always acknowledge webhook to avoid Telegram retry storms
     }
     return jsonResponse({ ok: true });
   }
@@ -3521,7 +3639,11 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
     if (!botUsername) {
       return jsonResponse({ ok: false, error: 'មិនអាចទាញយក Bot Username បានទេ' }, 503);
     }
-    await ensureTelegramWebhook(env, botToken, workerPublicOrigin);
+    if (env.CAFE_KV && isWebhookCapableOrigin(workerPublicOrigin)) {
+      await ensureTelegramWebhook(env, botToken, workerPublicOrigin);
+    } else if (!env.CAFE_KV) {
+      await deleteTelegramWebhookKeepPending(botToken);
+    }
 
     const body = await readJsonBody(req);
     const mode = body.mode === 'contact' ? 'contact' : 'login';
@@ -3649,6 +3771,7 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
       ok: true,
       linked: false,
       step,
+      verifyCode: session.verifyCode,
     });
   }
 
@@ -4551,8 +4674,12 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
       smsWebhookApiKey: String(incoming.smsWebhookApiKey ?? db.secrets.smsWebhookApiKey).trim(),
     };
     await saveDb(env, db);
-    if (db.secrets.botToken && workerPublicOrigin) {
-      await ensureTelegramWebhook(env, db.secrets.botToken, workerPublicOrigin, true);
+    if (db.secrets.botToken) {
+      if (env.CAFE_KV && isWebhookCapableOrigin(workerPublicOrigin)) {
+        await ensureTelegramWebhook(env, db.secrets.botToken, workerPublicOrigin, true);
+      } else {
+        await deleteTelegramWebhookKeepPending(db.secrets.botToken);
+      }
     }
     return jsonResponse({ ok: true, secrets: db.secrets });
   }
@@ -4649,8 +4776,13 @@ async function handleApiRequest(req: Request, env: Env): Promise<Response> {
     }
 
     const webhookActive = candidateToken
-      ? await ensureTelegramWebhook(env, candidateToken, workerPublicOrigin, true)
+      ? env.CAFE_KV && isWebhookCapableOrigin(workerPublicOrigin)
+        ? await ensureTelegramWebhook(env, candidateToken, workerPublicOrigin, true)
+        : false
       : false;
+    if (candidateToken && !webhookActive) {
+      await deleteTelegramWebhookKeepPending(candidateToken);
+    }
 
     return jsonResponse({
       ok: true,

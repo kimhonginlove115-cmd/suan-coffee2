@@ -129,9 +129,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [tgRemainingSec, setTgRemainingSec] = useState(0);
   const [tgBotUsername, setTgBotUsername] = useState('');
   const [tgWaiting, setTgWaiting] = useState(false);
+  const [tgChecking, setTgChecking] = useState(false);
   const [showFallbackWidget, setShowFallbackWidget] = useState(false);
   const tgWidgetContainerRef = useRef<HTMLDivElement | null>(null);
   const tgAutoTriedRef = useRef(false);
+  const tgPollInFlightRef = useRef(false);
 
   // Official Telegram Gateway / SMS OTP Verification State
   const [showSmsOtp, setShowSmsOtp] = useState(true);
@@ -258,9 +260,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   // Poll function for active Telegram bot link (requires cryptographic pollSecret)
   const pollTelegramNonce = useCallback(
-    async (nonce: string, secretOverride?: string | null) => {
+    async (nonce: string, secretOverride?: string | null, manual = false) => {
       const secret = secretOverride ?? tgPollSecret;
       if (!secret) return false;
+      if (tgPollInFlightRef.current) return false;
+      tgPollInFlightRef.current = true;
+      if (manual) setTgChecking(true);
       try {
         const res = await fetchWithTimeout(
           '/api/auth/telegram/poll-link',
@@ -269,7 +274,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ nonce, pollSecret: secret }),
           },
-          7000
+          8000
         );
         const data = await res.json();
         if (data?.ok && data.linked && data.member) {
@@ -292,6 +297,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         if (data?.ok && !data.linked) {
           if (data.step) setTgStep(data.step);
           if (data.verifyCode) setTgVerifyCode(data.verifyCode);
+          if (manual) {
+            onToast(
+              data.step === 'awaiting_approval'
+                ? isEn
+                  ? 'Please tap "Approve Login" in Telegram.'
+                  : 'សូមចុចប៊ូតុង «✅ អនុញ្ញាតចូល» ក្នុង Telegram'
+                : data.step === 'awaiting_contact'
+                ? isEn
+                  ? 'Please tap "Share Phone Number" in Telegram.'
+                  : 'សូមចុចប៊ូតុង «Share លេខទូរស័ព្ទ» ក្នុង Telegram'
+                : isEn
+                ? 'Still waiting — please open Telegram and tap Start.'
+                : 'កំពុងរង់ចាំ — សូមបើក Telegram រួចចុច Start'
+            );
+          }
         }
         if (data?.ok === false && data?.error) {
           setTgWaiting(false);
@@ -306,7 +326,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           return true;
         }
       } catch {
-        // transient error, keep polling
+        if (manual) {
+          onToast(isEn ? 'Connection timeout, please try again.' : 'ការតភ្ជាប់យឺត សូមព្យាយាមម្តងទៀត');
+        }
+      } finally {
+        tgPollInFlightRef.current = false;
+        if (manual) setTgChecking(false);
       }
       return false;
     },
@@ -1043,23 +1068,36 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                                       <RefreshCw className="w-3.5 h-3.5 shrink-0" />
                                       <span>{isEn ? 'New Code' : 'កូដថ្មី'}</span>
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => tgNonce && pollTelegramNonce(tgNonce, tgPollSecret)}
-                                      className="min-h-[42px] px-2.5 bg-white hover:bg-[#E8F2EF] border border-[#0D4A3E]/25 text-[#0D4A3E] font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition"
-                                    >
-                                      <Check className="w-3.5 h-3.5 shrink-0" />
-                                      <span>{isEn ? 'Check Now' : 'ពិនិត្យភ្លាម'}</span>
-                                    </button>
+                                      <button
+                                        type="button"
+                                        disabled={tgChecking || !tgNonce}
+                                        onClick={() => tgNonce && pollTelegramNonce(tgNonce, tgPollSecret, true)}
+                                        className="min-h-[42px] px-2.5 bg-white hover:bg-[#E8F2EF] border border-[#0D4A3E]/25 text-[#0D4A3E] font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition disabled:opacity-60"
+                                      >
+                                        {tgChecking ? (
+                                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                        ) : (
+                                          <Check className="w-3.5 h-3.5 shrink-0" />
+                                        )}
+                                        <span>{isEn ? 'Check Now' : 'ពិនិត្យភ្លាម'}</span>
+                                      </button>
                                   </div>
                                 </div>
                               </div>
 
                               {/* Clean Single-Line Status Prompt */}
                               <div className="flex items-center gap-2 pt-0.5 text-xs text-slate-600">
-                                <Loader2 className="w-4 h-4 animate-spin text-[#0D4A3E] shrink-0" />
+                                {tgRemainingSec > 0 ? (
+                                  <Loader2 className="w-4 h-4 animate-spin text-[#0D4A3E] shrink-0" />
+                                ) : (
+                                  <RefreshCw className="w-4 h-4 text-amber-600 shrink-0" />
+                                )}
                                 <span className="leading-snug">
-                                  {tgStep === 'awaiting_approval'
+                                  {tgRemainingSec <= 0
+                                    ? isEn
+                                      ? 'Code expired — tap "New Code" to continue.'
+                                      : 'កូដផុតកំណត់ហើយ — សូមចុច «កូដថ្មី» ដើម្បីបន្ត។'
+                                    : tgStep === 'awaiting_approval'
                                     ? isEn
                                       ? `Confirm code ${tgVerifyCode} and tap "Approve Login" in Telegram.`
                                       : `ផ្ទៀងលេខកូដ ${tgVerifyCode} រួចចុច «អនុញ្ញាតចូល» ក្នុង Telegram។`
